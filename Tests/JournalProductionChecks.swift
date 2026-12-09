@@ -96,10 +96,18 @@ import CryptoKit
             try render(JournalGroupManager(journal: journal), size: CGSize(width: 520, height: 600), to: output.appendingPathComponent("journal-groups.png"))
             try render(ChatGPTSettings(connection: connection, automatic: .constant(false)), size: CGSize(width: 520, height: 720), to: output.appendingPathComponent("journal-chatgpt.png"))
             if let entry = journal.binding(for: river.id) {
+                entry.wrappedValue.bodyText = "Morning by the river\nThe water is quieter today. A narrow path follows the bank, shaded by the old trees.\nWhat changes when we slow down enough to notice?"
+                entry.wrappedValue.bodyParagraphStyles = [.title, .body, .quote]
                 let editor = EntryView(entry: entry, writing: .constant(InkAppearance()), groups: journal.groups,
                                        theme: .fieldJournal, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false, deleteNote: {})
                 try render(editor, size: CGSize(width: 820, height: 880), to: output.appendingPathComponent("journal-editor.png"))
                 try render(editor, size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("journal-editor-compact.png"))
+                let expedition = EntryView(entry: entry, writing: .constant(InkAppearance()), groups: journal.groups,
+                                           theme: .expeditionDesk, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false, deleteNote: {})
+                try render(expedition, size: CGSize(width: 820, height: 880), to: output.appendingPathComponent("journal-editor-expedition.png"))
+                let blank = EntryView(entry: .constant(Entry()), writing: .constant(InkAppearance()), groups: journal.groups,
+                                      theme: .fieldJournal, save: {}, newNote: {}, organize: {}, grouping: false, deleteNote: {})
+                try render(blank, size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("journal-editor-blank.png"))
             }
         }
         print("Passed: local search, group validation, stable note bindings, debounced saves, flush/retry, locked-store recovery, secure credential migration and callback validation.")

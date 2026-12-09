@@ -60,18 +60,23 @@ struct JournalPaper: View {
     var body: some View {
         ZStack {
             TrailSurface(theme: theme, isPage: true)
+            HStack(spacing: 0) {
+                LinearGradient(colors: [theme.paperBindingShade, theme.paper], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: TrailLayout.paperBindingWidth)
+                Spacer(minLength: 0)
+            }
             Canvas { context, size in
                 var rules = Path()
                 for y in stride(from: TrailLayout.firstRuleY, to: size.height, by: TrailLayout.lineHeight) {
                     rules.move(to: CGPoint(x: TrailLayout.ruleSideInset, y: y))
                     rules.addLine(to: CGPoint(x: size.width - TrailLayout.ruleSideInset, y: y))
                 }
-                context.stroke(rules, with: .color(TrailTheme.ink.opacity(TrailPalette.ruleOpacity)), lineWidth: 1)
+                context.stroke(rules, with: .color(TrailTheme.ink.opacity(TrailPalette.ruleOpacity)), lineWidth: TrailLayout.paperRuleWidth)
                 var margin = Path()
                 let x = theme == .fieldJournal ? TrailLayout.fieldJournalMargin : TrailLayout.expeditionDeskMargin
                 margin.move(to: CGPoint(x: x, y: 0))
                 margin.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(margin, with: .color(theme.accent.opacity(TrailPalette.marginOpacity)), lineWidth: 1.4)
+                context.stroke(margin, with: .color(theme.accent.opacity(TrailPalette.marginOpacity)), lineWidth: TrailLayout.paperMarginWidth)
             }
         }
         .allowsHitTesting(false)

@@ -78,19 +78,28 @@ enum TrailPalette {
     static let boardShadow = Color(red: 0.19, green: 0.12, blue: 0.07)
     static let onAccent = Color.white
     static let selectionOpacity = 0.12
-    static let ruleOpacity = 0.22
-    static let marginOpacity = 0.38
+    static let ruleOpacity = 0.12
+    static let marginOpacity = 0.19
     static let borderOpacity = 0.24
+    static let paperBorderOpacity = 0.10
+    static let paperGrainOpacity = 0.025
+    static let linenWeaveOpacity = 0.035
+    static let linenHighlightOpacity = 0.13
+    static let paperShadowOpacity = 0.16
+    static let fieldJournalBindingShade = Color(red: 0.950, green: 0.935, blue: 0.903)
+    static let expeditionDeskBindingShade = Color(red: 0.928, green: 0.913, blue: 0.877)
+    static let fieldJournalCover = Color(red: 0.36, green: 0.20, blue: 0.16)
+    static let expeditionDeskCover = Color(red: 0.19, green: 0.28, blue: 0.23)
 
     static let fieldJournal = TrailThemePalette(
-        surface: Color(red: 0.91, green: 0.84, blue: 0.71),
-        corner: Color(red: 0.97, green: 0.93, blue: 0.83),
-        paper: Color(red: 0.98, green: 0.94, blue: 0.83),
+        surface: Color(red: 0.867, green: 0.816, blue: 0.737),
+        corner: Color(red: 0.941, green: 0.906, blue: 0.843),
+        paper: Color(red: 0.984, green: 0.973, blue: 0.941),
         accent: Color(red: 0.48, green: 0.18, blue: 0.12))
     static let expeditionDesk = TrailThemePalette(
-        surface: Color(red: 0.76, green: 0.62, blue: 0.44),
-        corner: Color(red: 0.84, green: 0.73, blue: 0.56),
-        paper: Color(red: 0.98, green: 0.95, blue: 0.87),
+        surface: Color(red: 0.788, green: 0.741, blue: 0.659),
+        corner: Color(red: 0.894, green: 0.863, blue: 0.796),
+        paper: Color(red: 0.961, green: 0.949, blue: 0.914),
         accent: Color(red: 0.17, green: 0.31, blue: 0.25))
 
     static func writing(_ color: WritingColor) -> Color {
@@ -157,9 +166,56 @@ enum TrailLayout {
     static let popoverPadding: CGFloat = 18
     static let sectionSpacing: CGFloat = 16
     static let fieldSpacing: CGFloat = 14
+    static let editorToolbarMaxWidth: CGFloat = 940
+    static let editorTitleWidth: CGFloat = 160
+    static let inputModePickerWidth: CGFloat = 150
+    static let toolbarSymbolSize: CGFloat = 15
+    static let paperCornerRadius: CGFloat = 3
+    static let journalCoverRadius: CGFloat = 8
+    static let journalCoverOverhang: CGFloat = 7
+    static let paperBindingWidth: CGFloat = 18
+    static let paperRuleWidth: CGFloat = 0.5
+    static let paperMarginWidth: CGFloat = 0.65
+    static let paperBorderWidth: CGFloat = 0.65
+    static let paperShadowRadius: CGFloat = 20
+    static let paperShadowOffset: CGFloat = 9
+    static let linenWeavePitch: CGFloat = 4
+    static let linenThreadWidth: CGFloat = 0.35
+    static let linenHighlightOffset: CGFloat = 0.7
+    static let paperGrainCount = 5800
+    static let paperGrainSize: CGFloat = 0.35
 
     static var textWidth: CGFloat { pageWidth - textLeading - textTrailing }
     static var textTop: CGFloat { firstRuleY - textBaseline }
+}
+
+extension View {
+    @ViewBuilder func trailEditorGlass() -> some View {
+        if #available(macOS 26.0, iOS 26.0, *) {
+            self.glassEffect(.regular, in: Capsule())
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(.white.opacity(0.5), lineWidth: TrailLayout.paperBorderWidth) }
+        }
+    }
+
+    @ViewBuilder func trailEditorPrimaryAction() -> some View {
+        if #available(macOS 26.0, iOS 26.0, *) {
+            self.buttonStyle(.glassProminent)
+        } else {
+            self.buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+struct EditorNewNoteLabelStyle: LabelStyle {
+    let compact: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: TrailLayout.toolbarSpacing) {
+            configuration.icon
+            if !compact { configuration.title }
+        }
+    }
 }
 
 // Shared destructive note action; keep its label and symbol visible in popovers.

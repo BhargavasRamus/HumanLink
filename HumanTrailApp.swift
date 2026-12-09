@@ -120,6 +120,8 @@ enum TrailTheme: String, CaseIterable {
     var corner: Color { palette.corner }
     var paper: Color { palette.paper }
     var accent: Color { palette.accent }
+    var journalCover: Color { self == .fieldJournal ? TrailPalette.fieldJournalCover : TrailPalette.expeditionDeskCover }
+    var paperBindingShade: Color { self == .fieldJournal ? TrailPalette.fieldJournalBindingShade : TrailPalette.expeditionDeskBindingShade }
     static let ink = TrailPalette.primaryText
     static let mutedInk = TrailPalette.secondaryText
 
@@ -131,18 +133,33 @@ struct TrailSurface: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [isPage ? theme.paper : theme.corner, isPage ? theme.corner : theme.surface],
+            LinearGradient(colors: isPage ? [theme.paper, theme.paper] : [theme.corner, theme.surface],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             Canvas { context, size in
-                var marks = Path()
-                let density = isPage ? 1900 : 3200
-                for n in 0..<density {
-                    let x = CGFloat((n * 137 + n * n * 11) % 4093) / 4093 * size.width
-                    let y = CGFloat((n * 227 + n * n * 7) % 4091) / 4091 * size.height
-                    let width: CGFloat = n.isMultiple(of: 5) ? 1.35 : 0.75
-                    marks.addEllipse(in: CGRect(x: x, y: y, width: width, height: width))
+                if isPage {
+                    var grain = Path()
+                    for n in 0..<TrailLayout.paperGrainCount {
+                        let x = CGFloat((n * 137 + n * n * 11) % 4093) / 4093 * size.width
+                        let y = CGFloat((n * 227 + n * n * 7) % 4091) / 4091 * size.height
+                        grain.addEllipse(in: CGRect(x: x, y: y, width: TrailLayout.paperGrainSize, height: TrailLayout.paperGrainSize))
+                    }
+                    context.fill(grain, with: .color(TrailTheme.ink.opacity(TrailPalette.paperGrainOpacity)))
+                } else {
+                    // Fine warp and weft give the desk a woven linen character.
+                    var weave = Path()
+                    for x in stride(from: CGFloat(0), to: size.width, by: TrailLayout.linenWeavePitch) {
+                        weave.move(to: CGPoint(x: x, y: 0))
+                        weave.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                    for y in stride(from: CGFloat(0), to: size.height, by: TrailLayout.linenWeavePitch) {
+                        weave.move(to: CGPoint(x: 0, y: y))
+                        weave.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    context.stroke(weave, with: .color(TrailTheme.ink.opacity(TrailPalette.linenWeaveOpacity)),
+                                   lineWidth: TrailLayout.linenThreadWidth)
+                    context.stroke(weave.applying(CGAffineTransform(translationX: TrailLayout.linenHighlightOffset, y: TrailLayout.linenHighlightOffset)),
+                                   with: .color(.white.opacity(TrailPalette.linenHighlightOpacity)), lineWidth: TrailLayout.linenThreadWidth)
                 }
-                context.fill(marks, with: .color(TrailTheme.ink.opacity(isPage ? 0.10 : 0.17)))
             }
         }
         .allowsHitTesting(false)
@@ -478,12 +495,21 @@ struct EntryView: View {
                 }
                 .frame(width: TrailLayout.pageWidth, height: paperHeight)
                 .coordinateSpace(name: "journal-page")
-                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: TrailLayout.paperCornerRadius))
                 .overlay {
-                    Rectangle().strokeBorder(theme.accent.opacity(TrailPalette.borderOpacity), lineWidth: 1.4)
+                    RoundedRectangle(cornerRadius: TrailLayout.paperCornerRadius)
+                        .strokeBorder(TrailTheme.ink.opacity(TrailPalette.paperBorderOpacity), lineWidth: TrailLayout.paperBorderWidth)
                         .allowsHitTesting(false)
                 }
-                .shadow(color: TrailTheme.ink.opacity(0.26), radius: 10, x: 0, y: 5)
+                .background {
+                    RoundedRectangle(cornerRadius: TrailLayout.journalCoverRadius)
+                        .fill(theme.journalCover)
+                        .padding(.leading, -TrailLayout.journalCoverOverhang)
+                        .padding(.bottom, -TrailLayout.journalCoverOverhang)
+                        .padding(.top, TrailLayout.paperCornerRadius)
+                }
+                .shadow(color: TrailTheme.ink.opacity(TrailPalette.paperShadowOpacity),
+                        radius: TrailLayout.paperShadowRadius, x: 0, y: TrailLayout.paperShadowOffset)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: TrailLayout.pageWidth * scale, height: paperHeight * scale, alignment: .topLeading)
                 .frame(maxWidth: .infinity)
@@ -581,11 +607,14 @@ struct EntryView: View {
             toolbarRow(compact: true)
         }
         .font(TrailTypography.toolbar)
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, minHeight: TrailLayout.toolbarHeight, maxHeight: TrailLayout.toolbarHeight)
+        .buttonStyle(.borderless)
+        .frame(maxWidth: TrailLayout.editorToolbarMaxWidth, minHeight: TrailLayout.toolbarHeight, maxHeight: TrailLayout.toolbarHeight)
         .padding(.horizontal, TrailLayout.toolbarHorizontalPadding).padding(.vertical, TrailLayout.toolbarVerticalPadding)
-        .background(.regularMaterial)
-        .overlay(alignment: .bottom) { Divider() }
+        .trailEditorGlass()
+        .padding(.horizontal, TrailLayout.pageViewportPadding)
+        .padding(.top, TrailLayout.pageViewportPadding)
+        .padding(.bottom, TrailLayout.toolbarVerticalPadding)
+        .frame(maxWidth: .infinity)
     }
 
     private func toolbarRow(compact: Bool) -> some View {
@@ -595,7 +624,7 @@ struct EntryView: View {
                     Image(systemName: "doc.text").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
                 } else {
                     Label(entry.title.isEmpty ? "Untitled note" : entry.title, systemImage: "doc.text")
-                        .lineLimit(1).frame(maxWidth: 160).padding(.horizontal, 8).frame(height: 40)
+                        .lineLimit(1).frame(maxWidth: TrailLayout.editorTitleWidth).padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.toolbarHeight)
                 }
             }
             .help("Edit title, question and group")
@@ -610,15 +639,20 @@ struct EntryView: View {
                 } label: {
                     Image(systemName: inputMode == .write ? "pencil.tip" : "keyboard")
                         .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
-                        .background(theme.accent.opacity(TrailPalette.selectionOpacity), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .help("Choose writing or typing")
                 .accessibilityLabel("Input Mode: \(inputMode.rawValue)")
             } else {
-                HStack(spacing: 0) {
-                    inputButton(.write, icon: "pencil.tip")
-                    inputButton(.type, icon: "keyboard")
+                Picker("Input mode", selection: Binding(get: { inputMode }, set: {
+                    inputMode = $0
+                    arrangingImages = false
+                })) {
+                    Label("Write", systemImage: "pencil.tip").tag(JournalInputMode.write)
+                    Label("Type", systemImage: "keyboard").tag(JournalInputMode.type)
                 }
+                .pickerStyle(.segmented).labelsHidden()
+                .frame(width: TrailLayout.inputModePickerWidth)
+                .help("Switch between handwriting and typing")
             }
 
             if arrangingImages {
@@ -704,29 +738,25 @@ struct EntryView: View {
             }
 
             if compact { Spacer(minLength: 0) }
-            Button(action: newNote) { toolbarLabel("New", icon: "plus", compact: compact) }
-                .foregroundStyle(theme.accent)
-                .help("Create a new note")
-                .accessibilityLabel("New Note")
+            Button(action: newNote) {
+                Label("New", systemImage: "plus")
+                    .labelStyle(EditorNewNoteLabelStyle(compact: compact))
+            }
+            .buttonBorderShape(.capsule)
+            .trailEditorPrimaryAction()
+            .tint(theme.accent)
+            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
+            .help("Create a new note")
+            .accessibilityLabel("New Note")
         }
-    }
-
-    private func inputButton(_ mode: JournalInputMode, icon: String) -> some View {
-        Button { inputMode = mode; arrangingImages = false } label: {
-            Label(mode.rawValue, systemImage: icon)
-                .padding(.horizontal, 10).frame(height: 36)
-                .background(inputMode == mode ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear,
-                            in: RoundedRectangle(cornerRadius: 6))
-        }
-        .accessibilityLabel(mode == .write ? "Write with Ink" : "Type Text")
-        .accessibilityAddTraits(inputMode == mode ? .isSelected : [])
     }
 
     @ViewBuilder private func toolbarLabel(_ title: String, icon: String, compact: Bool) -> some View {
         if compact {
-            Image(systemName: icon).frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+            Image(systemName: icon).font(.system(size: TrailLayout.toolbarSymbolSize, weight: .medium))
+                .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
         } else {
-            Label(title, systemImage: icon).padding(.horizontal, 8).frame(height: 40)
+            Label(title, systemImage: icon).padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.toolbarHeight)
         }
     }
 

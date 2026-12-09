@@ -46,14 +46,14 @@ UI accessibility scaling does not change a journal's paper coordinates or stored
 | Evidence paper / photo paper | `#FAF2D9` / `#FCFAED` |
 | Text on a filled accent control | White |
 | Selection background | Theme accent at 12% opacity |
-| Paper ruling | Primary ink at 22% opacity |
-| Margin ruling | Theme accent at 38% opacity |
-| Paper border | Theme accent at 24% opacity |
+| Paper ruling | Primary ink at 12% opacity; 0.5 pt stroke |
+| Margin ruling | Theme accent at 19% opacity; 0.65 pt stroke |
+| Paper border | Primary ink at 10% opacity; 0.65 pt stroke |
 
 | Theme | Surface | Corner | Paper | Accent |
 | --- | --- | --- | --- | --- |
-| Field Journal | `#E8D6B5` | `#F7EDD4` | `#FAF0D4` | `#7A2E1F` |
-| Expedition Desk | `#C29E70` | `#D6BA8F` | `#FAF2DE` | `#2B4F40` |
+| Field Journal | `#DDD0BC` | `#F0E7D7` | `#FBF8F0` | `#7A2E1F` |
+| Expedition Desk | `#C9BDA8` | `#E4DCCB` | `#F5F2E9` | `#2B4F40` |
 
 Available ink colors are Brown (`#996633`), Black (`#000000`), Blue (`#1F4AAB`), Red (`#B8261F`), Green (`#296E45`) and Yellow (`#F0B014`). Pencil and highlighter transparency comes from the selected writing tool.
 
@@ -63,7 +63,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 
 | Element | Position / dimension | Behavior |
 | --- | --- | --- |
-| Editor toolbar | Top of the editor; 44 pt row with 4 pt vertical padding | Exactly one row; never stack settings above the page |
+| Editor toolbar | Floating above the page; 44 pt row with 4 pt vertical padding; up to 940 pt wide | One capsule with native Liquid Glass on macOS/iOS 26+, regular material on earlier systems; never stack settings above the page |
 | Toolbar side padding | 8 pt | Shared on both sides |
 | Toolbar gaps | 6 pt wide; 2 pt compact | Wide labels collapse to recognizable icons |
 | Compact touch targets | At least 44 x 44 pt | Keep accessible names for icon-only controls |
@@ -71,10 +71,12 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Note details | Popover anchored to the title/document button | Title, question, group and AI grouping appear only when opened |
 | Writing settings | Popover anchored to the pen button | Tool, color and thickness appear only when opened |
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
-| New note | Far right of the editor toolbar | Remains a dedicated button |
+| New note | Far right of the editor toolbar | Dedicated native prominent capsule; keeps the 44 pt hit target |
 | Library | Sidebar outside the writing canvas | Hides when a note opens; the native sidebar button restores it |
 | Page viewport | 12 pt inset | Center the paper horizontally; scroll longer content vertically |
-| Paper | 600 pt wide; minimum 740 pt high | Fit width up to 100% zoom; preserve page coordinates |
+| Paper | 600 pt wide; minimum 740 pt high | Fit width up to 100% zoom; preserve page coordinates. Ivory grain, a soft binding shade and a 3 pt paper corner |
+| Journal cover | 7 pt overhang at the left and bottom; 8 pt corners | Deep brown or forest green; editor only, behind the paper |
+| Desk | Warm linen weave with a 4 pt pitch | Woven highlights stay faint; the paper remains the reading surface |
 | First ruled line | y = 42 pt | Every later rule is 32 pt lower |
 | Ruled-line ends | 19 pt from each page side | Keep decoration clear of the page edge |
 | Margin rule | x = 48 pt in Field Journal; 34 pt in Expedition Desk | Decorative guide; typed text starts at x = 60 pt in both themes |
@@ -104,7 +106,8 @@ Library search stays local. A failed save exposes a retry action, and a journal 
 
 Storage & Privacy shows the number of full local note copies and an iCloud recovery section. Direct iCloud record or zone deletion pauses sync and preserves downloaded notes. Restore iCloud from This Device confirms the upload count before rebuilding cloud copies and resuming sync. Explain that notes never downloaded cannot be restored from this device. Keep recovery controls outside the editor toolbar.
 
-- Keep frequent actions in the toolbar. Put metadata and detailed settings in anchored popovers.
+- Keep frequent actions in the floating toolbar. Use a native segmented picker for Write/Type on wide screens, and the compact mode menu on small screens. Put metadata and detailed settings in anchored popovers.
+- Give the journal its character through warm linen, ivory paper, a restrained cover edge and a soft paper shadow. Keep the red-thread board's cork, pins and relationship colors distinct. Glass belongs to the controls; the writing surface stays opaque.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
 - Highlight only the active input/tool state. Use the selected ink color on the pen control as a preview.
 - Keep destructive clearing and image removal away from the main writing actions. Clearing ink, clearing typed text and deleting a whole note require confirmation. Note deletion is available in Note Details, More Page Actions and the library context/swipe actions. Use the destructive red palette color and a filled × circle for the Delete Note action. Selected images show a compact trash button while arranging.

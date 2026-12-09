@@ -98,8 +98,11 @@ private struct GoodnotesPage: View {
                 }
             }
             .frame(width: TrailLayout.pageWidth, height: paperHeight)
-            .clipped()
-            .overlay { Rectangle().strokeBorder(theme.accent.opacity(TrailPalette.borderOpacity), lineWidth: 1) }
+            .clipShape(RoundedRectangle(cornerRadius: TrailLayout.paperCornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: TrailLayout.paperCornerRadius)
+                    .strokeBorder(TrailTheme.ink.opacity(TrailPalette.paperBorderOpacity), lineWidth: TrailLayout.paperBorderWidth)
+            }
             FolioLabel(title: "FIELD NOTES  /  OBSERVE. QUESTION. CONNECT.")
         }
         .padding(TrailLayout.exportMargin)
