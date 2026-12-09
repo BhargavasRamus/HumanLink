@@ -45,7 +45,7 @@ struct ThreadBoard: View {
     private var candidates: [Entry] {
         guard let focusedID else { return [] }
         return entries.filter { entry in
-            entry.id != focusedID && !journal.isCloudOnly(entry.id) &&
+            entry.id != focusedID && journal.isContentLoaded(entry.id) &&
             !journal.threads.contains(where: { $0.connects(focusedID, entry.id) }) &&
             !JournalThread.oneLine(entry.title + " " + entry.question + " " + entry.allBodyText).isEmpty
         }
@@ -143,7 +143,7 @@ struct ThreadBoard: View {
         Button(findingConnections ? "Finding…" : "AI Connections", systemImage: "sparkles") {
             if chatGPT.ready { requestID = UUID() } else { showingChatGPT = true }
         }.buttonStyle(.bordered)
-            .disabled(chatGPT.busy || findingConnections || focusedEntry == nil || focusedID.map(journal.isCloudOnly) == true || candidates.isEmpty)
+            .disabled(chatGPT.busy || findingConnections || focusedEntry == nil || focusedID.map(journal.isContentLoaded) == false || candidates.isEmpty)
             .help("Suggest connections from the selected thought. Review them in yellow before approving.")
         if findingConnections { ProgressView().controlSize(.small); Button("Cancel") { requestID = nil } }
         #endif
@@ -174,7 +174,7 @@ struct ThreadBoard: View {
     }
     private func open(_ id: UUID) { openEntry(id); dismiss() }
     @MainActor private func findConnections() async {
-        guard let entry = focusedEntry, !journal.isCloudOnly(entry.id) else { return }
+        guard let entry = focusedEntry, journal.isContentLoaded(entry.id) else { return }
         let available = candidates, notes = Array(candidates.prefix(40))
         guard !notes.isEmpty else { return }
         findingConnections = true; message = nil

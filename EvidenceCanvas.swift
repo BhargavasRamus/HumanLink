@@ -513,10 +513,11 @@ private struct CorkSurface: View {
     }
 }
 
-@MainActor private final class BoardThumbnailCache {
+@MainActor final class BoardThumbnailCache {
     static let shared = BoardThumbnailCache()
     private let cache = NSCache<NSString, CGImage>()
     private init() { cache.countLimit = 100; cache.totalCostLimit = 48 * 1024 * 1024 }
+    func clear() { cache.removeAllObjects() }
     func image(_ image: JournalImage) -> CGImage? {
         let key = "\(image.id)-\(image.data.count)" as NSString
         if let result = cache.object(forKey: key) { return result }

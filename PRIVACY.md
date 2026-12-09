@@ -6,7 +6,9 @@ HumanTrail is a private field journal. Writing and local search work without an 
 
 Titles, questions, typed text, images, handwriting, groups and thread explanations are stored in an encrypted journal on your device. Its encryption key is kept in the device's protected Keychain. Local search reads the journal on your device.
 
-Local journal files are excluded from device backups. With iCloud sync off, the device holds the only journal copy. PDF exports are readable files in the location you choose. HumanTrail cannot recover a journal if its encryption keys are lost.
+HumanTrail requires device-owner authentication before opening the journal and locks when it leaves the foreground or after five minutes without interaction. Local storage keys require Keychain user presence in shipping builds. Locking cancels ChatGPT network tasks and clears displayed journal content. An explicitly initiated browser sign-in can finish while the journal remains locked; its cached credentials are cleared when that exchange finishes. If a final encrypted save fails, unsaved changes remain hidden in memory until the owner unlocks and retries the save.
+
+Local journal files are excluded from device backups. With iCloud sync off, the device holds the only journal copy unless you export an independent encrypted recovery backup. PDF exports are readable files in the location you choose. HumanTrail cannot recover a journal if its encryption keys are lost.
 
 ## Optional iCloud sync
 
@@ -14,7 +16,15 @@ Sync is off on first use. Enabling it uploads encrypted notes, groups and thread
 
 Apple operates the iCloud service and can see service metadata, including record sizes and sync times. Use the same Apple Account and enable iCloud Passwords & Keychain on each device. Pausing sync stops future synchronization and keeps existing iCloud copies. Use your device's iCloud storage controls to manage those copies.
 
-Downloaded notes retain complete encrypted local copies, including older notes. Deleting HumanTrail data directly from iCloud pauses sync without erasing those local copies. Restore iCloud from This Device requires confirmation and uploads locally available notes, groups and connections back to the same Apple Account. Content never downloaded to a device cannot be restored from that device. Deleting a note inside HumanTrail still removes it from the journal and syncs that deletion to other devices.
+Notes edited or opened within the last 30 days retain complete encrypted local copies. Older, verified cloud revisions keep an encrypted local summary and download when opened. Unsynced changes are retained locally. Deleting HumanTrail data directly from iCloud pauses sync without erasing those local copies. Restore iCloud from This Device requires confirmation and uploads locally available notes, groups and connections back to the same Apple Account. Content no longer cached on a device cannot be restored from that device without an independent recovery backup. Deleting a note inside HumanTrail still removes it from the journal and syncs that deletion to other devices.
+
+## Recovery backups and key rotation
+
+Storage & Privacy can export a complete encrypted recovery backup, fetching older notes from iCloud when needed. Each backup uses a separate random 256-bit recovery key. Keep that key separately; the app does not store it. Backups authenticate every note and require a verified completion footer before any live restore. Restoring adds separate recovered copies and pauses sync for review. The exported backup includes note contents, groups and connections, not account credentials or Apple Keychain keys.
+
+Cloud key rotation requires a recently exported complete recovery backup. It re-encrypts and verifies cloud records while an authenticated policy stops uploads from updated clients. Interrupted rotation can be resumed. Update all devices first. Retired sync keys remain available for delayed conflict copies; rotation does not erase previously copied data or revoke access to an Apple Account. Remove a compromised device and secure the Apple Account before rotating.
+
+The app uses individual encrypted note files and a bounded in-memory working set. Local search scans available offline notes without uploading queries. Older cloud-only summaries remain searchable by their cached title and preview; full text becomes available after downloading.
 
 ## Optional ChatGPT features
 

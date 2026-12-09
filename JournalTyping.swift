@@ -114,8 +114,8 @@ enum JournalTypography {
     // Exclusions use text-container coordinates and cover whole ruled rows. Merge
     // images per row so tiny gaps between neighbouring photos aren't used for text.
     static func exclusionRects(for images: [JournalImage]) -> [CGRect] {
-        let bounds = CGRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)
-        let rects = images.map { image in
+        let bounds = CGRect(x: 0, y: 0, width: textWidth, height: JournalSecurityLimits.maximumPageHeight)
+        let rects = images.filter { $0.x.isFinite && $0.y.isFinite && $0.width.isFinite && $0.height.isFinite }.map { image in
             CGRect(x: image.x - TrailLayout.textLeading, y: image.y - topInset,
                    width: image.width, height: image.height)
                 .insetBy(dx: -TrailLayout.imageTextSpacing, dy: -TrailLayout.imageTextSpacing)
@@ -184,25 +184,35 @@ enum JournalTypography {
             return role
         }
     }
-    static func pageHeight(for text: String, roles: [JournalParagraphRole] = [], images: [JournalImage] = []) -> CGFloat {
+    static func measuredPageHeight(for text: String, roles: [JournalParagraphRole] = [], images: [JournalImage] = []) -> CGFloat {
         let layout = RuledTextLayout(text: text + "\n ", roles: roles, images: images)
         let height = layout.manager.usedRect(for: layout.container).height
         let imageBottom = (images.map { $0.y + $0.height }.max() ?? 0) + TrailLayout.pageEdgeInset
         return max(TrailLayout.minimumPageHeight, ceil(max(height + 64, imageBottom) / lineHeight) * lineHeight)
     }
+    static func pageHeight(for text: String, roles: [JournalParagraphRole] = [], images: [JournalImage] = []) -> CGFloat {
+        let proposed = measuredPageHeight(for: text, roles: roles, images: images)
+        return min(JournalSecurityLimits.maximumPageHeight, proposed.isFinite ? proposed : TrailLayout.minimumPageHeight)
+    }
     static func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat) -> Image? {
         guard !text.isEmpty else { return nil }
-        let size = CGSize(width: textWidth, height: height)
-        let layout = RuledTextLayout(text: text, roles: roles, images: images, height: height)
+        let boundedHeight = min(JournalSecurityLimits.maximumPageHeight, max(1, height.isFinite ? height : 1))
+        let size = CGSize(width: textWidth, height: boundedHeight)
+        let rasterScale = min(2, sqrt(JournalSecurityLimits.maximumRasterPixels / (size.width * size.height)))
+        let layout = RuledTextLayout(text: text, roles: roles, images: images, height: boundedHeight)
         let range = layout.manager.glyphRange(for: layout.container)
         #if os(iOS)
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = rasterScale
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             layout.manager.drawBackground(forGlyphRange: range, at: .zero)
             layout.manager.drawGlyphs(forGlyphRange: range, at: .zero)
         }
         return Image(uiImage: image)
         #else
-        let image = NSImage(size: size, flipped: true) { _ in
+        let scaled = CGSize(width: size.width * rasterScale, height: size.height * rasterScale)
+        let image = NSImage(size: scaled, flipped: true) { _ in
+            NSGraphicsContext.current?.cgContext.scaleBy(x: rasterScale, y: rasterScale)
             layout.manager.drawBackground(forGlyphRange: range, at: .zero)
             layout.manager.drawGlyphs(forGlyphRange: range, at: .zero)
             return true

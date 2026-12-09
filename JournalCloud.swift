@@ -15,6 +15,13 @@ struct JournalCloudPage {
     func changes(since: Data?) async throws -> JournalCloudPage
     func fetch(_ name: String) async throws -> CKRecord?
     func save(_ record: CKRecord) async throws -> CKRecord
+    func save(_ record: CKRecord, gatedBy policy: CKRecord) async throws -> CKRecord
+}
+
+extension JournalCloudTransport {
+    func save(_ record: CKRecord, gatedBy policy: CKRecord) async throws -> CKRecord {
+        throw JournalStorageError.problem("This cloud transport cannot enforce the security policy.")
+    }
 }
 
 @MainActor final class JournalCloudKit: JournalCloudTransport {
@@ -49,7 +56,7 @@ struct JournalCloudPage {
         let token = try tokenData.flatMap {
             try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
         }
-        let result = try await database.recordZoneChanges(inZoneWith: Self.zoneID, since: token)
+        let result = try await database.recordZoneChanges(inZoneWith: Self.zoneID, since: token, resultsLimit: 1)
         let records = try result.modificationResultsByID.values.map { try $0.get().record }
         return JournalCloudPage(records: records,
             token: try NSKeyedArchiver.archivedData(withRootObject: result.changeToken, requiringSecureCoding: true),
@@ -58,6 +65,11 @@ struct JournalCloudPage {
     func fetch(_ name: String) async throws -> CKRecord? {
         do { return try await database.record(for: CKRecord.ID(recordName: name, zoneID: Self.zoneID)) }
         catch let error as CKError where error.code == .unknownItem { return nil }
+    }
+    func save(_ record: CKRecord, gatedBy policy: CKRecord) async throws -> CKRecord {
+        let result = try await database.modifyRecords(saving: [policy, record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
+        _ = try result.saveResults[record.recordID]!.get()
+        return try result.saveResults[policy.recordID]!.get()
     }
     func save(_ record: CKRecord) async throws -> CKRecord {
         // CKDatabase.save uses ifServerRecordUnchanged. Never silently overwrite another device's edit.

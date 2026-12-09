@@ -1,5 +1,7 @@
 import SwiftUI
 import CloudKit
+import LocalAuthentication
+import UniformTypeIdentifiers
 
 @MainActor final class Journal: ObservableObject {
     @Published var entries: [Entry] = []
@@ -15,6 +17,8 @@ import CloudKit
     @Published private(set) var syncMessage = "iCloud sync is off. Notes stay on this device."
     @Published private(set) var downloading = false
     @Published private(set) var downloadMessage: String?
+    @Published private(set) var maintaining = false
+    @Published private(set) var maintenanceMessage: String?
     @Published private(set) var lastSync: Date?
     private var state = JournalVaultState()
     private let vault: JournalVault
@@ -23,17 +27,20 @@ import CloudKit
     private var generation = UUID()
     private var scheduledSync: Task<Void, Never>?
     private var openID: UUID?
+    private var privacyLocked = false
 
-    init(directory: URL? = nil, keys: any JournalKeyStore = JournalKeychain(), cloud: (any JournalCloudTransport)? = nil) {
+    init(directory: URL? = nil, keys: any JournalKeyStore = JournalKeychain(), cloud: (any JournalCloudTransport)? = nil,
+         deferOpening: Bool = false) {
         let directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("HumanTrail", isDirectory: true)
         vault = JournalVault(directory: directory, cipher: JournalCipher(keys: keys))
         self.cloud = cloud
-        retryOpening()
+        privacyLocked = deferOpening
+        if !deferOpening { retryOpening() }
     }
 
     func retryOpening() {
-        guard !isReady else { return }
+        guard !isReady, !privacyLocked else { return }
         do {
             state = try vault.load()
             isReady = true
@@ -44,6 +51,34 @@ import CloudKit
         } catch {
             issue = "The journal could not be opened. Existing files were left untouched. \(error.localizedDescription)"
         }
+    }
+
+    func authorizeKeyAccess(_ context: LAContext) { vault.cipher.keys.authorize(context) }
+
+    func unlockForPrivacy() {
+        privacyLocked = false
+        if hasPendingSave {
+            isReady = true
+            publish()
+            save()
+        } else { retryOpening() }
+    }
+
+    func lockForPrivacy() {
+        flushPendingChanges()
+        generation = UUID()
+        scheduledSync?.cancel()
+        pendingSave?.cancel()
+        privacyLocked = true
+        isReady = false
+        // Keep unsaved changes in memory if a locked Keychain prevented the final save.
+        // The authentication gate remains closed until the owner unlocks the app again.
+        if !hasPendingSave { state = JournalVaultState() }
+        entries = []; groups = []; threads = []; boardPlacements = [:]; boardAnnotations = []
+        syncEnabled = false
+        openID = nil
+        BoardThumbnailCache.shared.clear()
+        vault.cipher.keys.endSession()
     }
 
     private func publish() {
@@ -62,7 +97,8 @@ import CloudKit
         try state.reconcile()
     }
     private func persist() throws {
-        try vault.save(state)
+        state = try vault.save(state)
+        state = try vault.evictMemory(state, keeping: openID)
         hasPendingSave = false
         issue = nil
     }
@@ -97,6 +133,7 @@ import CloudKit
         do {
             try captureEdits()
             try persist()
+            publish()
             scheduledSync?.cancel()
             guard state.syncEnabled else { return }
             scheduledSync = Task { [weak self] in
@@ -115,6 +152,15 @@ import CloudKit
             guard updated.id == id, let index = self.entries.firstIndex(where: { $0.id == id }) else { return }
             self.entries[index] = updated
         })
+    }
+    func isContentLoaded(_ id: UUID) -> Bool { !state.cloudOnly.contains(id) && !state.unloadedEntries.contains(id) }
+    private func hydrate(_ state: inout JournalVaultState, name: String) throws {
+        guard let index = state.archive.entries.firstIndex(where: { "entry.\($0.id.uuidString)" == name }) else { return }
+        let id = state.archive.entries[index].id
+        if state.unloadedEntries.contains(id) {
+            state.archive.entries[index] = try vault.entry(id, state: state)
+            state.unloadedEntries.remove(id)
+        }
     }
     func isCloudOnly(_ id: UUID) -> Bool { state.cloudOnly.contains(id) }
     var offlineCount: Int { entries.count - state.cloudOnly.count }
@@ -137,7 +183,7 @@ import CloudKit
     }
 
     func restoreCloudFromDevice() async {
-        guard canRestoreCloud, !syncing else { return }
+        guard canRestoreCloud, !syncing, !maintaining else { return }
         syncing = true
         let expected = generation
         do {
@@ -147,6 +193,9 @@ import CloudKit
             try await verify(service, generation: expected)
             try await service.prepare()
             try await verify(service, generation: expected)
+            if state.cloudPolicyEpoch > 0, try await service.fetch(JournalCloudPolicy.name) == nil {
+                state.cloudPolicyEpoch = 0
+            }
             // Reupload every locally available record, including groups, connections
             // and deletion markers. Index stubs never become replacement note bodies.
             try captureEdits()
@@ -194,7 +243,7 @@ import CloudKit
     }
 
     func enableSync() async {
-        guard isReady, !syncing else { return }
+        guard isReady, !syncing, !maintaining else { return }
         guard !cloudRecoveryNeeded else { syncMessage = Self.cloudRecoveryMessage; return }
         syncing = true
         let expected = generation
@@ -220,12 +269,14 @@ import CloudKit
             try persist()
             publish()
         } catch {
-            state.syncEnabled = false
-            syncEnabled = false
-            syncMessage = error.localizedDescription
+            if expected == generation {
+                state.syncEnabled = false
+                syncEnabled = false
+                syncMessage = error.localizedDescription
+            }
         }
         syncing = false
-        if state.syncEnabled { await sync() }
+        if expected == generation, state.syncEnabled { await sync() }
     }
     func pauseSync() {
         generation = UUID()
@@ -241,7 +292,7 @@ import CloudKit
     }
 
     func sync() async {
-        guard isReady, state.syncEnabled, !state.cloudRecoveryNeeded, !syncing else { return }
+        guard isReady, state.syncEnabled, !state.cloudRecoveryNeeded, !syncing, !maintaining else { return }
         syncing = true
         defer { syncing = false }
         let expected = generation
@@ -250,7 +301,23 @@ import CloudKit
             try persist()
             let service = try transport()
             try await verify(service, generation: expected)
+            var policyRecord = try await securityPolicy(service, expected: expected)
             syncMessage = "Syncing encrypted notes…"
+            for name in state.quarantinedRecords.sorted().prefix(32) {
+                let record = try await service.fetch(name)
+                try await verify(service, generation: expected)
+                try captureEdits()
+                guard let record else {
+                    try commit { $0.quarantinedRecords.remove(name) }
+                    continue
+                }
+                guard let payload = try? decode(record) else { continue }
+                try commit {
+                    try hydrate(&$0, name: payload.name)
+                    try $0.merge(payload)
+                    $0.quarantinedRecords.remove(name)
+                }
+            }
             var fullReload = state.changeToken == nil
             var observedNames: Set<String> = []
             var more = true
@@ -258,6 +325,7 @@ import CloudKit
                 let page: JournalCloudPage
                 do { page = try await service.changes(since: state.changeToken) }
                 catch let error as CKError where error.code == .changeTokenExpired {
+                    guard expected == generation else { throw CancellationError() }
                     guard state.changeToken != nil else { throw error }
                     try captureEdits()
                     try commit { $0.changeToken = nil }
@@ -267,11 +335,22 @@ import CloudKit
                 }
                 try await verify(service, generation: expected)
                 observedNames.formUnion(page.records.map { $0.recordID.recordName })
-                // Decode the entire page first. A missing key must not advance the change token.
-                let payloads = try page.records.map(decode)
+                // Persist a retry list before advancing the token. One unreadable record
+                // must not block unrelated notes or an explicitly requested deletion.
+                var payloads: [JournalSyncPayload] = []
+                var unreadable: Set<String> = []
+                for record in page.records where record.recordID.recordName != JournalCloudPolicy.name {
+                    do { payloads.append(try decode(record)) }
+                    catch { unreadable.insert(record.recordID.recordName) }
+                }
                 try captureEdits()
                 try commit { state in
-                    for payload in payloads { try state.merge(payload) }
+                    state.quarantinedRecords.formUnion(unreadable)
+                    for payload in payloads {
+                        try hydrate(&state, name: payload.name)
+                        try state.merge(payload)
+                        state.quarantinedRecords.remove(payload.name)
+                    }
                     // Only encrypted in-app deletion markers remove local content.
                     // A raw CloudKit deletion requires an explicit recovery decision.
                     for deleted in page.deletions {
@@ -306,9 +385,21 @@ import CloudKit
                     return
                 }
                 if let existing {
-                    let remote = try decode(existing)
-                    try commit { try $0.merge(remote) }
+                    var remote: JournalSyncPayload?
+                    do { remote = try decode(existing) }
+                    catch {
+                        try commit { $0.quarantinedRecords.insert(name) }
+                        guard state.payload(name: name)?.deletedEntryID != nil else { continue }
+                    }
+                    if let remote {
+                        try commit {
+                            try hydrate(&$0, name: remote.name)
+                            try $0.merge(remote)
+                            $0.quarantinedRecords.remove(name)
+                        }
+                    }
                 }
+                try hydrate(&state, name: name)
                 guard state.stamps[name]?.pending == true, let payload = state.payload(name: name) else {
                     try persist(); publish(); continue
                 }
@@ -325,50 +416,61 @@ import CloudKit
                 // Verify after all preparation and immediately before writing to the account's database.
                 try await verify(service, generation: expected)
                 do {
-                    _ = try await service.save(record)
+                    policyRecord = try await service.save(record, gatedBy: policyRecord)
                     try await verify(service, generation: expected)
                     try captureEdits()
-                    try commit { $0.acknowledge(payload) }
+                    try commit {
+                        $0.acknowledge(payload)
+                        $0.quarantinedRecords.remove(name)
+                    }
                 } catch let error as CKError where error.code == .serverRecordChanged {
                     try await verify(service, generation: expected)
                     if let server = error.serverRecord {
                         try captureEdits()
                         let remote = try decode(server)
-                        try commit { try $0.merge(remote) }
+                        try commit { try hydrate(&$0, name: remote.name)
+                            try $0.merge(remote) }
                     }
                     conflicted = true
                 }
             }
             try captureEdits()
-            // Migrate older journals that retained only an index after 30 days.
-            // Full downloaded notes are now retained indefinitely for recovery.
-            for id in state.cloudOnly.sorted(by: { $0.uuidString < $1.uuidString }) {
-                let name = "entry.\(id.uuidString)"
+            // Evict only verified cloud revisions; unsynced changes and recovery copies stay local.
+            let cutoff = Date().addingTimeInterval(-30 * 24 * 60 * 60)
+            for entry in state.archive.entries where entry.id != openID && !state.cloudOnly.contains(entry.id) {
+                let name = "entry.\(entry.id.uuidString)"
+                guard let stamp = state.stamps[name], !stamp.pending, stamp.baseRevision == stamp.revision,
+                      max(stamp.modifiedAt, state.lastOpened[entry.id] ?? .distantPast) < cutoff,
+                      !state.quarantinedRecords.contains(name), let record = try await service.fetch(name) else { continue }
                 try await verify(service, generation: expected)
-                let record = try await service.fetch(name)
-                try await verify(service, generation: expected)
+                let remote = try decode(record)
                 try captureEdits()
-                if let record {
-                    let remote = try decode(record)
-                    try commit { try $0.merge(remote, forceDownload: true) }
-                }
+                guard remote.revision == state.stamps[name]?.revision, state.stamps[name]?.pending == false,
+                      let full = remote.entry, try JournalVaultState.digest(full) == state.stamps[name]?.digest,
+                      entry.id != openID, max(state.stamps[name]!.modifiedAt, state.lastOpened[entry.id] ?? .distantPast) < cutoff,
+                      let index = state.archive.entries.firstIndex(where: { $0.id == entry.id }) else { continue }
+                state.archive.entries[index] = state.archive.entries[index].storageSummary
+                state.cloudOnly.insert(entry.id); state.unloadedEntries.remove(entry.id)
+                state.diskEntries.removeValue(forKey: entry.id)
             }
             try commit {
                 $0.lastSync = Date()
             }
             let waiting = state.stamps.values.contains(where: \.pending)
-            if conflicted { syncMessage = "Both edits are safe. Remaining changes will sync on the next pass." }
-            else if waiting { syncMessage = "Changes are saved locally. Remaining changes will sync on the next pass." }
-            else if !state.cloudOnly.isEmpty {
-                syncMessage = "Downloaded notes are protected on this device. \(state.cloudOnly.count) older notes could not be downloaded; their index entries were kept. Try syncing a device that still has those notes."
+            if !state.quarantinedRecords.isEmpty {
+                syncMessage = "Other changes synced. \(state.quarantinedRecords.count) cloud records need a key or repair. Their cloud copies were left untouched; Sync Now retries them."
             }
-            else { syncMessage = "Up to date. All notes have an encrypted copy on this device for offline use and iCloud recovery." }
+            else if conflicted { syncMessage = "Both edits are safe. Remaining changes will sync on the next pass." }
+            else if waiting { syncMessage = "Changes are saved locally. Remaining changes will sync on the next pass." }
+            else { syncMessage = "Up to date. Notes edited or opened in the last 30 days are available offline." }
+
         } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
             guard expected == generation else { return }
             requireCloudRecovery()
         } catch is CancellationError {
             syncMessage = "Sync paused. Changes remain on this device."
         } catch {
+            guard expected == generation, !privacyLocked else { return }
             // Preserve editor changes still waiting for the short local-save debounce.
             if hasPendingSave {
                 do { try captureEdits(); try persist() }
@@ -382,7 +484,8 @@ import CloudKit
     private func decode(_ record: CKRecord) throws -> JournalSyncPayload {
         guard record.recordType == "EncryptedItem", let asset = record["payload"] as? CKAsset,
               let url = asset.fileURL else { throw JournalStorageError.problem("An iCloud record is incomplete. Try syncing again.") }
-        let data = try vault.cipher.open(Data(contentsOf: url), cloud: true, context: record.recordID.recordName)
+        let bytes = try JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumAssetBytes)
+        let data = try vault.cipher.open(bytes, cloud: true, context: record.recordID.recordName)
         let payload = try JSONDecoder().decode(JournalSyncPayload.self, from: data)
         try payload.validate(name: record.recordID.recordName)
         return payload
@@ -392,6 +495,11 @@ import CloudKit
         guard isReady else { return }
         openID = id
         if !isCloudOnly(id) {
+            do {
+                try captureEdits()
+                try hydrate(&state, name: "entry.\(id.uuidString)")
+                publish()
+            } catch { downloadMessage = error.localizedDescription; return }
             state.lastOpened[id] = Date()
             save()
             return
@@ -422,6 +530,13 @@ struct JournalStorageSettings: View {
     @ObservedObject var journal: Journal
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingCloudRestore = false
+    @State private var confirmingRotation = false
+    @State private var backupFile: JournalBackupFile?
+    @State private var recoveryKey = ""
+    @State private var revealingKey = false
+    @State private var exportingBackup = false
+    @State private var importingBackup = false
+    @State private var recoveryIssue: String?
     var body: some View {
         NavigationStack {
             Form {
@@ -432,9 +547,9 @@ struct JournalStorageSettings: View {
                     }
                 }
                 Section("On this device") {
-                    Text("Downloaded notes keep a full encrypted copy on this device, including text, images and ink.")
+                    Text("Notes edited or opened in the last 30 days stay encrypted on this device, including text, images and ink.")
                     Text("\(journal.offlineCount) of \(journal.entries.count) notes available offline")
-                    Text("Sync does not remove older local notes. Older cloud-only notes from previous versions download during sync when they are still available in iCloud.")
+                    Text("Older notes download when opened. Pending changes and notes needed for cloud recovery stay offline until safely synced.")
                         .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
                 }
                 Section("iCloud sync") {
@@ -459,12 +574,66 @@ struct JournalStorageSettings: View {
                             .font(TrailTypography.footnote)
                         Button("Restore iCloud from This Device", systemImage: "icloud.and.arrow.up") {
                             confirmingCloudRestore = true
-                        }.disabled(journal.syncing)
+                        }.disabled(journal.syncing || journal.maintaining)
                         Text("Notes that were never downloaded cannot be recovered from this device. Keep this app and its local data until recovery is complete.")
                             .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
                     }
                 }
+                Section("Encrypted recovery backup") {
+                    Text("A recovery backup includes every note, including older cloud-only notes. It is encrypted with a separate random key and can be restored without iCloud Keychain.")
+                        .font(TrailTypography.footnote)
+                    Group {
+                        if revealingKey && backupFile != nil {
+                            Text(recoveryKey).textSelection(.enabled)
+                        } else if revealingKey {
+                            TextField("Recovery key", text: $recoveryKey).textFieldStyle(.roundedBorder)
+                                .disabled(journal.maintaining)
+                        } else {
+                            SecureField("Recovery key", text: $recoveryKey).textFieldStyle(.roundedBorder)
+                                .disabled(journal.maintaining || backupFile != nil)
+                        }
+                    }.privacySensitive().autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    Toggle("Show recovery key", isOn: $revealingKey)
+                    Button("Prepare New Encrypted Backup") {
+                        journal.discardRecoveryBackup(backupFile); backupFile = nil
+                        recoveryKey = JournalRecoveryCodec.newKey(); revealingKey = true; recoveryIssue = nil
+                        Task {
+                            do { backupFile = try await journal.createRecoveryBackup(key: recoveryKey) }
+                            catch { recoveryIssue = error.localizedDescription }
+                        }
+                    }.disabled(journal.syncing || journal.maintaining)
+                    if backupFile != nil {
+                        Button("Save Encrypted Backup…") { exportingBackup = true }
+                        Button("Discard Prepared Backup") {
+                            journal.discardRecoveryBackup(backupFile); backupFile = nil; recoveryKey = ""
+                        }.disabled(journal.maintaining)
+                        Text("Save the recovery key separately in a password manager before closing this screen. HumanTrail does not keep it. Losing the key makes this backup unreadable.")
+                            .font(TrailTypography.footnote)
+                    }
+                    Button("Import Encrypted Backup…") { importingBackup = true }
+                        .disabled(recoveryKey.isEmpty || journal.syncing || journal.maintaining)
+                    Text("To import, enter that backup's recovery key first. Verified notes are added as separate copies and sync pauses for review.")
+                        .font(TrailTypography.footnote)
+                    if let date = journal.lastBackup { LabeledContent("Last backup exported", value: date.formatted()) }
+                    if journal.maintaining { ProgressView() }
+                    if let message = journal.maintenanceMessage { Text(message).font(TrailTypography.footnote) }
+                    if let recoveryIssue { Text(recoveryIssue).font(TrailTypography.footnote).foregroundStyle(TrailPalette.error) }
+                }
+                if journal.canRestoreCloud {
+                    Section("Cloud encryption keys") {
+                        Text("If a device is lost or compromised, remove it from your Apple Account and secure the account first. Update HumanTrail on every remaining device, then export a recovery backup and rotate cloud keys here.")
+                            .font(TrailTypography.footnote)
+                        Button("Rotate or Resume Cloud Key Rotation") { confirmingRotation = true }
+                            .disabled(journal.syncing || journal.maintaining)
+                        Text("Rotation re-encrypts cloud records and blocks uploads from updated apps during the change. It cannot erase previously copied data or exclude a device that still has access to your Apple Account. Keep this device open until verification finishes.")
+                            .font(TrailTypography.footnote)
+                    }
+                }
                 Section("Privacy") {
+                    Text("The journal locks when you leave the app and after five minutes without interaction. Local encryption keys require owner authentication in Keychain.")
                     Text("Journal content is encrypted on your device before local storage or iCloud upload. Sync keys travel through iCloud Keychain. HumanTrail has no journal server, analytics or public sharing.")
                     Text("Apple can still see service metadata such as record sizes and sync times. Keep a device passcode and a recovery method for your Apple Account; HumanTrail cannot recover lost keys.")
                         .font(TrailTypography.footnote)
@@ -476,6 +645,36 @@ struct JournalStorageSettings: View {
             .navigationTitle("Storage & Privacy")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
         }
+        .fileExporter(isPresented: $exportingBackup, item: backupFile, contentTypes: [.humanTrailBackup], defaultFilename: "HumanTrail-Recovery.humantrailbackup") { result in
+            if let file = backupFile {
+                if case .success = result { journal.recoveryBackupSaved(file); backupFile = nil }
+                else if case .failure(let error) = result { recoveryIssue = error.localizedDescription }
+            }
+        } onCancellation: {}
+        .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.humanTrailBackup, .data]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                Task {
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    do { try await journal.importRecoveryBackup(url, key: recoveryKey); recoveryIssue = nil }
+                    catch { recoveryIssue = error.localizedDescription }
+                }
+            case .failure(let error): recoveryIssue = error.localizedDescription
+            }
+        }
+        .onDisappear { journal.discardRecoveryBackup(backupFile); recoveryKey = "" }
+        .alert("Rotate cloud encryption keys?", isPresented: $confirmingRotation) {
+            Button("Rotate or Resume") {
+                Task {
+                    do { try await journal.rotateCloudKey(); recoveryIssue = nil }
+                    catch { recoveryIssue = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("First remove compromised devices from your Apple Account and update all remaining devices. A complete recovery backup exported in the last day is required. Interrupted rotation can be resumed here.")
+        }
         .alert("Restore iCloud from this device?", isPresented: $confirmingCloudRestore) {
             Button("Restore iCloud") { Task { await journal.restoreCloudFromDevice() } }
             Button("Cancel", role: .cancel) {}
@@ -483,5 +682,278 @@ struct JournalStorageSettings: View {
             Text("Upload \(journal.offlineCount) locally available notes, groups and connections to your iCloud journal and resume sync. Existing readable iCloud edits will be merged. Notes missing from this device cannot be restored here.")
         }
         .trailDialog()
+    }
+}
+
+extension Journal {
+    var lastBackup: Date? { state.lastBackup }
+    private func writePolicy(_ policy: JournalCloudPolicy, to record: CKRecord) throws -> URL {
+        let encrypted = try vault.cipher.seal(JSONEncoder().encode(policy), keyID: policy.activeKeyID,
+            cloud: true, context: JournalCloudPolicy.name)
+        let url = vault.directory.appendingPathComponent("SyncStaging/\(UUID().uuidString)")
+        try JournalProtectedFiles.write(encrypted, to: url)
+        record["payload"] = CKAsset(fileURL: url)
+        return url
+    }
+    private func readPolicy(_ record: CKRecord) throws -> JournalCloudPolicy {
+        guard record.recordType == "EncryptedItem", let url = (record["payload"] as? CKAsset)?.fileURL else {
+            throw JournalStorageError.invalidData("The cloud security policy is incomplete.")
+        }
+        let bytes = try JournalSecurityLimits.read(url, maximum: 64 * 1024)
+        let policy = try JSONDecoder().decode(JournalCloudPolicy.self,
+            from: vault.cipher.open(bytes, cloud: true, context: JournalCloudPolicy.name))
+        try policy.validate()
+        let envelope = try JSONDecoder().decode(JournalCipher.Envelope.self, from: bytes)
+        guard envelope.keyID == policy.activeKeyID, policy.epoch >= state.cloudPolicyEpoch else {
+            throw JournalStorageError.invalidData("The cloud security policy is older than this device's trusted policy. Sync is paused.")
+        }
+        return policy
+    }
+    private func securityPolicy(_ service: any JournalCloudTransport, expected: UUID, allowRotation: Bool = false) async throws -> CKRecord {
+        let record: CKRecord
+        if let existing = try await service.fetch(JournalCloudPolicy.name) { record = existing }
+        else {
+            try await verify(service, generation: expected)
+            guard state.cloudPolicyEpoch == 0, let keyID = state.cloudKeyID else {
+                requireCloudRecovery()
+                throw JournalStorageError.problem("The cloud security policy is missing. Restore iCloud from this device to recover it.")
+            }
+            // Before introducing a policy to an older journal, distinguish a new
+            // database from deleted cloud data. Do not write even a policy during recovery.
+            for (name, stamp) in state.stamps where stamp.baseRevision != nil {
+                let existing = try await service.fetch(name)
+                try await verify(service, generation: expected)
+                if existing == nil {
+                    requireCloudRecovery()
+                    throw JournalStorageError.problem(Self.cloudRecoveryMessage)
+                }
+            }
+            let candidate = CKRecord(recordType: "EncryptedItem", recordID: CKRecord.ID(recordName: JournalCloudPolicy.name, zoneID: JournalCloudKit.zoneID))
+            let url = try writePolicy(JournalCloudPolicy(epoch: 1, activeKeyID: keyID, rotating: false, retiredKeyIDs: []), to: candidate)
+            defer { try? FileManager.default.removeItem(at: url) }
+            do { record = try await service.save(candidate) }
+            catch let error as CKError where error.code == .serverRecordChanged {
+                guard let winner = try await service.fetch(JournalCloudPolicy.name) else { throw error }
+                record = winner
+            }
+        }
+        try await verify(service, generation: expected)
+        let policy = try readPolicy(record)
+        guard allowRotation || !policy.rotating else { throw JournalStorageError.problem("A cloud key rotation is in progress. Resume it on the device that started it before syncing.") }
+        state.cloudPolicyEpoch = policy.epoch; state.cloudKeyID = policy.activeKeyID
+        try persist(); publish()
+        return record
+    }
+
+    func createRecoveryBackup(key text: String) async throws -> JournalBackupFile {
+        guard isReady, !syncing, !maintaining else { throw JournalStorageError.problem("Wait for the current storage operation to finish.") }
+        let key = try JournalRecoveryCodec.key(text)
+        maintaining = true; maintenanceMessage = "Preparing encrypted recovery backup…"
+        defer { maintaining = false }
+        let expected = generation
+        try captureEdits(); try persist(); publish()
+        let snapshot = state
+        let url = vault.directory.appendingPathComponent("RecoveryStaging/\(UUID().uuidString).humantrailbackup")
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: url) } }
+        let writer = try JournalRecoveryCodec.Writer(url: url, key: key)
+        try writer.append(JournalRecoveryCodec.Metadata(format: 1, groups: snapshot.archive.groups,
+            threads: snapshot.archive.threads, count: snapshot.archive.entries.count, created: Date(),
+            boardPlacements: snapshot.boardPlacements, boardAnnotations: snapshot.boardAnnotations))
+        for summary in snapshot.archive.entries {
+            guard expected == generation, isReady else { throw CancellationError() }
+            let entry: Entry
+            if snapshot.cloudOnly.contains(summary.id) {
+                let service = try transport()
+                try await verify(service, generation: expected)
+                guard let record = try await service.fetch("entry.\(summary.id.uuidString)") else {
+                    throw JournalStorageError.problem("A cloud-only note is unavailable. Sync a device that has it before making a complete backup.")
+                }
+                try await verify(service, generation: expected)
+                let payload = try decode(record)
+                guard payload.revision == snapshot.stamps[payload.name]?.revision, let full = payload.entry else {
+                    throw JournalStorageError.problem("A note changed on another device. Sync and create the backup again.")
+                }
+                entry = full
+            } else if snapshot.unloadedEntries.contains(summary.id) { entry = try vault.entry(summary.id, state: snapshot) }
+            else { entry = summary }
+            try writer.append(entry)
+            await Task.yield()
+        }
+        guard expected == generation, isReady else { throw CancellationError() }
+        try writer.append(JournalRecoveryCodec.Footer(count: snapshot.archive.entries.count, complete: true))
+        try writer.finish()
+        completed = true
+        maintenanceMessage = "Save the encrypted backup, and keep its recovery key separately. Both are required to restore it."
+        return JournalBackupFile(url: url)
+    }
+    func recoveryBackupSaved(_ file: JournalBackupFile) {
+        defer { try? FileManager.default.removeItem(at: file.url) }
+        guard isReady else { return }
+        do { try captureEdits(); try commit { $0.lastBackup = Date() } }
+        catch { maintenanceMessage = "The backup was exported, but its completion could not be recorded. \(error.localizedDescription)" }
+    }
+    func discardRecoveryBackup(_ file: JournalBackupFile?) { if let file { try? FileManager.default.removeItem(at: file.url) } }
+
+    func importRecoveryBackup(_ url: URL, key text: String) async throws {
+        guard isReady, !syncing, !maintaining else { throw JournalStorageError.problem("Wait for the current storage operation to finish.") }
+        let key = try JournalRecoveryCodec.key(text)
+        maintaining = true; maintenanceMessage = "Verifying the complete encrypted backup…"
+        defer { maintaining = false }
+        let expected = generation
+        let directory = vault.directory.appendingPathComponent("RestoreStaging/\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stagedVault = JournalVault(directory: directory, cipher: vault.cipher)
+        let reader = try JournalRecoveryCodec.Reader(url: url, key: key)
+        let metadata = try reader.next(JournalRecoveryCodec.Metadata.self)
+        guard metadata.format == 1, metadata.count >= 0, metadata.count <= 20_000, metadata.count + entries.count <= 20_000,
+              metadata.groups.count <= 10_000, metadata.threads.count <= 100_000,
+              metadata.boardPlacements?.values.allSatisfy(\.isValid) != false,
+              metadata.boardAnnotations?.allSatisfy(\.isValid) != false,
+              metadata.groups.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 80 }),
+              metadata.threads.allSatisfy({ $0.explanation.count <= 140 && $0.sourceID != $0.targetID }) else {
+            throw JournalStorageError.invalidData("The backup index exceeds the safe limits.")
+        }
+        var staged = JournalVaultState(archive: JournalArchive(entries: [], groups: metadata.groups))
+        var seen: Set<UUID> = []
+        for _ in 0..<metadata.count {
+            guard expected == generation, isReady else { throw CancellationError() }
+            let entry = try reader.next(Entry.self)
+            try JournalSecurityLimits.validate(entry)
+            guard seen.insert(entry.id).inserted else { throw JournalStorageError.invalidData("The backup contains a duplicate note.") }
+            staged.archive.entries.append(entry)
+            try staged.reconcile()
+            staged = try stagedVault.save(staged)
+            staged = try stagedVault.evictMemory(staged, keeping: nil)
+            await Task.yield()
+        }
+        let footer = try reader.next(JournalRecoveryCodec.Footer.self)
+        guard footer.complete, footer.count == metadata.count else { throw JournalStorageError.invalidData("The backup is incomplete.") }
+        try reader.finish()
+        guard expected == generation, isReady else { throw CancellationError() }
+        // Restore is additive and pauses sync. No live note is changed before the footer verifies.
+        pauseSync()
+        let restoreGeneration = generation
+        var groupIDs: [UUID: UUID] = [:], entryIDs: [UUID: UUID] = [:]
+        for group in metadata.groups {
+            var recovered = group; recovered.id = UUID()
+            recovered.name = String((group.name + " (recovered)").prefix(80))
+            groupIDs[group.id] = recovered.id; groups.append(recovered)
+        }
+        for summary in staged.archive.entries {
+            guard restoreGeneration == generation, isReady else { throw CancellationError() }
+            var entry = try stagedVault.entry(summary.id, state: staged)
+            entry.id = UUID(); entry.groupID = entry.groupID.flatMap { groupIDs[$0] }
+            entryIDs[summary.id] = entry.id
+            entries.append(entry); save()
+            guard !hasPendingSave else { throw JournalStorageError.problem(issue ?? "Recovered notes could not be saved.") }
+            await Task.yield()
+        }
+        for link in metadata.threads {
+            if let source = entryIDs[link.sourceID], let target = entryIDs[link.targetID] {
+                let recovered = JournalThread(sourceID: source, targetID: target, explanation: link.explanation, status: link.status)
+                threads.append(recovered)
+            }
+        }
+        for (id, placement) in metadata.boardPlacements ?? [:] {
+            if let recoveredID = entryIDs[id] { boardPlacements[recoveredID] = placement }
+        }
+        for annotation in metadata.boardAnnotations ?? [] {
+            var recovered = annotation; recovered.id = UUID()
+            recovered.collectionID = annotation.collectionID.flatMap { groupIDs[$0] }
+            boardAnnotations.append(recovered)
+        }
+        save()
+        guard !hasPendingSave else { throw JournalStorageError.problem(issue ?? "Recovered connections could not be saved.") }
+        maintenanceMessage = "Recovered \(metadata.count) notes as separate copies. Sync is paused; review them before enabling it."
+    }
+
+    func rotateCloudKey() async throws {
+        guard isReady, !syncing, !maintaining, state.account != nil, !state.cloudRecoveryNeeded,
+              let backup = state.lastBackup, Date().timeIntervalSince(backup) < 86400 else {
+            throw JournalStorageError.problem("Export a complete encrypted recovery backup within the last day before rotating cloud keys.")
+        }
+        maintaining = true; maintenanceMessage = "Rotating cloud encryption. Keep this device open until verification finishes."
+        defer { maintaining = false }
+        scheduledSync?.cancel()
+        let expected = generation
+        try captureEdits(); try persist(); publish()
+        let service = try transport()
+        var control = try await securityPolicy(service, expected: expected, allowRotation: true)
+        var policy = try readPolicy(control)
+        if !policy.rotating {
+            guard policy.epoch < Int.max - 1, policy.retiredKeyIDs.count < 100 else { throw JournalStorageError.problem("The key rotation history has reached its safe limit.") }
+            let keyID = UUID().uuidString
+            _ = try vault.cipher.keys.key(id: keyID, synchronizable: true, create: true)
+            policy.retiredKeyIDs.insert(policy.activeKeyID)
+            policy.activeKeyID = keyID; policy.epoch += 1; policy.rotating = true
+            let url = try writePolicy(policy, to: control)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await verify(service, generation: expected)
+            control = try await service.save(control)
+            try await verify(service, generation: expected)
+            state.cloudKeyID = keyID; state.cloudPolicyEpoch = policy.epoch
+            try persist(); publish()
+        }
+        // A rotation marker stops upgraded peers; atomic policy+record saves reject stale in-flight uploads.
+        // Start from a fresh listing so an interrupted rotation can be resumed safely.
+        var token: Data?
+        var more = true
+        while more {
+            let page = try await service.changes(since: token)
+            try await verify(service, generation: expected)
+            for listed in page.records where listed.recordID.recordName != JournalCloudPolicy.name {
+                guard let record = try await service.fetch(listed.recordID.recordName) else { continue }
+                try await verify(service, generation: expected)
+                let payload = try decode(record)
+                let data = try vault.cipher.seal(JSONEncoder().encode(payload), keyID: policy.activeKeyID,
+                    cloud: true, context: payload.name)
+                let url = vault.directory.appendingPathComponent("SyncStaging/\(UUID().uuidString)")
+                try JournalProtectedFiles.write(data, to: url)
+                defer { try? FileManager.default.removeItem(at: url) }
+                record["payload"] = CKAsset(fileURL: url)
+                control = try await service.save(record, gatedBy: control)
+                try await verify(service, generation: expected)
+            }
+            token = page.token; more = page.moreComing
+        }
+        token = nil; more = true
+        while more {
+            let page = try await service.changes(since: token)
+            try await verify(service, generation: expected)
+            for record in page.records where record.recordID.recordName != JournalCloudPolicy.name {
+                _ = try decode(record)
+                guard let url = (record["payload"] as? CKAsset)?.fileURL,
+                      try JSONDecoder().decode(JournalCipher.Envelope.self,
+                        from: JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumAssetBytes)).keyID == policy.activeKeyID else {
+                    throw JournalStorageError.problem("A cloud record still uses an older key. Rotation remains paused; resume after updating every device.")
+                }
+            }
+            token = page.token; more = page.moreComing
+        }
+        policy.rotating = false
+        let url = try writePolicy(policy, to: control)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await verify(service, generation: expected)
+        _ = try await service.save(control)
+        try await verify(service, generation: expected)
+        // Keep retired keys for delayed conflict copies and offline peers. Their deletion is not
+        // device revocation; Apple Account removal must happen before rotation.
+        try persist(); publish()
+        maintenanceMessage = "Cloud records were re-encrypted and verified. Existing readable data and recovery backups remain accessible."
+    }
+
+    func localSearch(_ query: String) async -> Set<UUID> {
+        let expected = generation
+        var matches: Set<UUID> = []
+        for summary in state.archive.entries {
+            guard expected == generation, isReady, !Task.isCancelled else { return [] }
+            let entry: Entry
+            if state.unloadedEntries.contains(summary.id) { entry = (try? vault.entry(summary.id, state: state)) ?? summary }
+            else { entry = summary }
+            if JournalSearch.matches(entry, query: query, groups: groups) { matches.insert(summary.id) }
+            await Task.yield()
+        }
+        return matches
     }
 }

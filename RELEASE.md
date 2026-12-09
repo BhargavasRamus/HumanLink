@@ -47,3 +47,17 @@ ChatGPT subscription sign-in is currently available on Mac. iPhone/iPad support 
 ## Distribution
 
 Use the signed archive for TestFlight/App Store distribution, or sign and notarize the Mac distribution as appropriate for the chosen channel. Keep the release archive and dSYM files. Publishing and account configuration are separate from the local code checks.
+
+## Security checks on signed devices
+
+Use a disposable Apple Account and synthetic notes on a signed Mac and physical iPhone/iPad. Command-line fake stores and Simulator builds cannot validate these operating-system guarantees.
+
+1. Upgrade an existing v1 encrypted journal. Authenticate, verify text/images/ink, relaunch, and verify again. Inspect its local key attributes: `local-journal-v2` must use Data Protection Keychain, `WhenUnlockedThisDeviceOnly` and a `.userPresence` access control. Attempt a key read with a fresh unauthenticated `LAContext` with `interactionNotAllowed = true`: it must fail. An authenticated reusable context must succeed. Lock the app and confirm further key access fails.
+2. Cancel/deny Face ID/Touch ID/password, then background during authentication. No contents or credentials should open. Leave the foreground and inspect the app switcher. Stay foreground without input for five minutes; verify locking. Continue typing/drawing/scrolling for longer than five minutes; verify active interaction postpones locking.
+3. Enable sync on device A, then B with iCloud Passwords & Keychain. Delay Keychain arrival: B must not upload using its separate initial key. Verify attachments, conflicts, deliberate deletions and an account switch. A raw CloudKit deletion must pause sync and preserve local content.
+4. Create notes dated over 30 days ago. After a verified sync they should become cloud-only. Open one, disable the network, relaunch, authenticate, and verify its complete body remains offline. Pending edits must survive retention and failed sync. Search an offline note evicted from memory.
+5. Export an encrypted recovery backup, save its recovery key separately, and restore into a clean installation/account with no original Keychain. Check groups, text, photos, ink and connections. Wrong key, one-bit corruption, omitted final bytes, reordered frames and appended bytes must leave existing notes unchanged. Complete backup creation must fail if a cloud-only note cannot be fetched. Confirm native export completion records the backup only after saving.
+6. Update all test devices. Export a complete backup, remove the simulated lost device from the Apple Account, then rotate cloud keys. Interrupt after a few records, relaunch and resume. While rotation is active, device B must refuse uploads. Test a delayed pre-rotation upload: atomic policy gating must reject it. After verification, all record envelopes must use the new key, with original note revisions and content preserved. Verify B receives the new key and resumes sync. Removing account access is a separate prerequisite; a copied plaintext note cannot be revoked.
+7. Exercise long journals and large photos while profiling memory on the oldest supported device. Confirm file-backed bodies and one-record pages prevent accumulation, and that native image/ink renderers stay responsive. Local migration reads are capped at 256 MB; preserve a larger legacy archive for a staged migration rather than overriding it.
+
+Record device/OS/build identifiers and outcomes in release evidence. Do not mark these checks passed based on the unsigned regression suite.

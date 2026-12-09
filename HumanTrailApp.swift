@@ -15,8 +15,11 @@ import AppKit
 struct HumanTrailApp: App {
     @StateObject private var journal = AppRuntime.makeJournal()
     @StateObject private var chatGPT = AppRuntime.makeChatGPT()
+    @StateObject private var security = JournalSecuritySession()
     var body: some Scene {
-        WindowGroup(id: "journal") { JournalView(journal: journal, chatGPT: chatGPT).font(TrailTypography.body) }
+        WindowGroup(id: "journal") {
+            JournalSecurityGate(session: security, journal: journal, connection: chatGPT).font(TrailTypography.body)
+        }
             #if os(macOS)
             .defaultSize(width: 1100, height: 800)
             #endif
@@ -226,7 +229,7 @@ struct JournalView: View {
     @State private var noteToDelete: Entry?
 
     private var selectedEntry: Entry? {
-        journal.entries.first { $0.id == selected && !journal.isCloudOnly($0.id) }
+        journal.entries.first { $0.id == selected && journal.isContentLoaded($0.id) }
     }
     private var groupingKey: String {
         guard autoGrouping, scenePhase == .active, let entry = selectedEntry, entry.groupID == nil else { return "" }
@@ -248,13 +251,13 @@ struct JournalView: View {
             if !journal.isReady {
                 JournalRecovery(message: journal.issue ?? "Unlock your device, then try opening your journal again.", retry: journal.retryOpening)
                     .background { TrailSurface(theme: theme).ignoresSafeArea() }
-            } else if let selected, journal.isCloudOnly(selected) {
+            } else if let selected, !journal.isContentLoaded(selected) {
                 VStack(spacing: 16) {
                     Image(systemName: "icloud.and.arrow.down").font(.largeTitle)
-                    Text("This note is in iCloud.")
-                    Text(journal.downloadMessage ?? "Connect to download it for offline use.")
+                    Text(journal.isCloudOnly(selected) ? "This note is in iCloud." : "Open this encrypted local note.")
+                    Text(journal.downloadMessage ?? (journal.isCloudOnly(selected) ? "Connect to download it for offline use." : "Your note is available offline."))
                         .font(TrailTypography.subheadline).foregroundStyle(TrailPalette.secondaryText)
-                    Button("Download Note") { Task { await journal.openEntry(selected) } }
+                    Button(journal.isCloudOnly(selected) ? "Download Note" : "Open Note") { Task { await journal.openEntry(selected) } }
                         .disabled(journal.downloading)
                     if journal.downloading { ProgressView() }
                 }.padding().multilineTextAlignment(.center)
@@ -423,7 +426,7 @@ struct JournalView: View {
         groupingMessage = nil
     }
     private func startWriting() {
-        if let blank = journal.entries.first(where: { scope.includes($0) && $0.isBlank && !journal.isCloudOnly($0.id) }) {
+        if let blank = journal.entries.first(where: { scope.includes($0) && $0.isBlank && journal.isContentLoaded($0.id) }) {
             editOnOpen = blank.id
             selected = blank.id
             TrailFeedback.completedAction()
@@ -697,7 +700,7 @@ struct EntryView: View {
                 for url in try result.get() {
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    addImage(try Data(contentsOf: url), to: imageDestinationID)
+                    addImage(try JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumImageBytes), to: imageDestinationID)
                 }
             } catch { imageIssue = "Image import failed. Please try another image." }
         }
@@ -1064,15 +1067,23 @@ struct EntryView: View {
         guard inputMode.editsPage else { return }
         let destination = pageID ?? currentPageID
         guard var updatedPage = entry.page(id: destination) else { return }
+        guard data.count <= JournalSecurityLimits.maximumImageBytes,
+              entry.allImages.count < JournalSecurityLimits.maximumImages else {
+            imageIssue = "Use an image smaller than 8 MB, with at most 24 images per note."; return
+        }
+        do { try JournalSecurityLimits.validateImage(data) }
+        catch { imageIssue = error.localizedDescription; return }
         guard journalPlatformImage(data) != nil else {
             imageIssue = "This image could not be opened."; return
         }
         let image = JournalImage(data: data)
         updatedPage.images.append(image)
-        entry.updatePage(updatedPage)
+        var updated = entry; updated.updatePage(updatedPage)
+        do { try JournalSecurityLimits.validate(updated) }
+        catch { imageIssue = error.localizedDescription; return }
+        entry = updated
         if destination == currentPageID {
-            selectedImage = image.id
-            arrangingImages = true
+            selectedImage = image.id; arrangingImages = true
         }
         imageIssue = nil
         save()

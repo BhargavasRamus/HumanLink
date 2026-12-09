@@ -6,6 +6,7 @@ import CloudKit
 final class TestJournalKeys: JournalKeyStore {
     var values: [String: SymmetricKey] = [:]
     var unavailable = false
+    func remove(id: String, synchronizable: Bool) throws { values.removeValue(forKey: "\(synchronizable):\(id)") }
     func key(id: String, synchronizable: Bool, create: Bool) throws -> SymmetricKey {
         let name = "\(synchronizable):\(id)"
         if unavailable { throw JournalStorageError.problem("Keychain is locked") }
@@ -59,6 +60,10 @@ final class TestJournalKeys: JournalKeyStore {
         return record
     }
     func fetch(_ name: String) async throws -> CKRecord? { try blobs[name].map { _ in try record(name) } }
+    func save(_ record: CKRecord, gatedBy policy: CKRecord) async throws -> CKRecord {
+        _ = try await save(record)
+        return try await save(policy)
+    }
     func save(_ record: CKRecord) async throws -> CKRecord {
         beforeSave?()
         beforeSave = nil
@@ -79,7 +84,7 @@ final class TestJournalKeys: JournalKeyStore {
         var note = Entry()
         note.title = "PRIVATE TITLE MARKER"
         note.bodyText = "PRIVATE BODY MARKER"
-        note.images = [JournalImage(data: Data("PRIVATE IMAGE MARKER".utf8))]
+        note.images = [JournalImage(data: Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJ1kAAAAASUVORK5CYII=")!)]
         note.ink = Data("PRIVATE INK MARKER".utf8)
         let archive = JournalArchive(entries: [note], groups: [JournalGroup(name: "Private group")])
         let legacyURL = directory.appendingPathComponent("journal.json")
@@ -103,6 +108,38 @@ final class TestJournalKeys: JournalKeyStore {
         let resourceValues = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
         try check(resourceValues.isExcludedFromBackup == true)
         #endif
+
+        // The protected replacement key is committed before retiring legacy local encryption.
+        let v1Directory = root.appendingPathComponent("key-acl-migration")
+        _ = try keys.key(id: "local-journal-v1", synchronizable: false, create: true)
+        var v1 = JournalVaultState(archive: archive); try v1.reconcile()
+        try JournalProtectedFiles.write(cipher.seal(JSONEncoder().encode(v1), keyID: "local-journal-v1", cloud: false, context: "humantrail.local.v1"),
+                                        to: v1Directory.appendingPathComponent("journal.vault"))
+        let v2 = try JournalVault(directory: v1Directory, cipher: cipher).load()
+        try check(v2.archive.entries[0].bodyText == note.bodyText && !v2.diskEntries.isEmpty)
+        try check(keys.values["false:local-journal-v1"] == nil)
+
+        // The body working set is bounded, while unloaded notes stay complete and searchable offline.
+        let largeDirectory = root.appendingPathComponent("bounded-resident-storage")
+        let largeVault = JournalVault(directory: largeDirectory, cipher: cipher)
+        var image = note.images[0].data; image.append(Data(repeating: 0, count: 6 * 1024 * 1024 - image.count))
+        var large = JournalVaultState()
+        for index in 0..<9 {
+            var entry = Entry(); entry.title = "Fixture \(index)"; entry.bodyText = String(repeating: "intro ", count: 100) + "find-hidden-offline-body"
+            entry.images = [JournalImage(data: image)]; large.archive.entries.append(entry)
+        }
+        try large.reconcile(); large = try largeVault.save(large)
+        let bounded = try largeVault.evictMemory(large, keeping: nil)
+        try check(!bounded.unloadedEntries.isEmpty && bounded.diskEntries.count == 9)
+        let unloaded = bounded.unloadedEntries.first!
+        try check(try largeVault.entry(unloaded, state: bounded).images[0].data == image)
+        let reloaded = try largeVault.load()
+        try check(!reloaded.unloadedEntries.isEmpty && reloaded.diskEntries.count == 9)
+        let boundedJournal = Journal(directory: largeDirectory, keys: keys)
+        let found = await boundedJournal.localSearch("find-hidden-offline-body")
+        try check(found.count == 9)
+        await boundedJournal.openEntry(unloaded)
+        try check(boundedJournal.isContentLoaded(unloaded) && boundedJournal.entries.first { $0.id == unloaded }!.images.count == 1)
 
         let absentKeys = TestJournalKeys()
         try expectFailure { _ = try JournalVault(directory: directory, cipher: JournalCipher(keys: absentKeys)).load() }
@@ -268,8 +305,7 @@ final class TestJournalKeys: JournalKeyStore {
         try check(recovered.entry?.bodyText == note.bodyText && recovered.entry?.images.count == note.images.count && recovered.entry?.ink == note.ink)
         missingJournal.pauseSync()
 
-        // Full local copies survive sync regardless of age. Older index-only
-        // journals download complete bodies automatically, without opening notes.
+        // Verified notes older than 30 days become cloud-only; opening restores their full body.
         let cloud = TestJournalCloud(directory: root.appendingPathComponent("fake-cloud"))
         let controllerDir = root.appendingPathComponent("controller")
         let controllerVault = JournalVault(directory: controllerDir, cipher: cipher)
@@ -283,7 +319,7 @@ final class TestJournalKeys: JournalKeyStore {
         try controllerVault.save(seed)
         let journal = Journal(directory: controllerDir, keys: keys, cloud: cloud)
         await journal.sync()
-        try check(!journal.isCloudOnly(note.id) && journal.entries[0].bodyText == note.bodyText, journal.syncMessage)
+        try check(journal.isCloudOnly(note.id) && journal.entries[0].images.isEmpty && journal.entries[0].ink.isEmpty, journal.syncMessage)
         try check(cloud.blobs[name] != nil)
         try check(!String(decoding: cloud.blobs[name]!, as: UTF8.self).contains("PRIVATE"))
         var legacyCache = try controllerVault.load()
@@ -292,6 +328,8 @@ final class TestJournalKeys: JournalKeyStore {
         try controllerVault.save(legacyCache)
         let migrating = Journal(directory: controllerDir, keys: keys, cloud: cloud)
         await migrating.sync()
+        try check(migrating.isCloudOnly(note.id))
+        await migrating.openEntry(note.id)
         try check(!migrating.isCloudOnly(note.id) && migrating.entries[0].bodyText == note.bodyText)
         try check(migrating.entries[0].images.count == note.images.count && migrating.entries[0].ink == note.ink)
         migrating.pauseSync()
@@ -404,7 +442,7 @@ final class TestJournalKeys: JournalKeyStore {
         let indexJournal = Journal(directory: indexDir, keys: keys, cloud: indexCloud)
         await indexJournal.restoreCloudFromDevice()
         try check(indexJournal.isCloudOnly(note.id) && indexCloud.blobs[name] == nil)
-        try check(indexJournal.entries[0].title == note.title && indexJournal.syncMessage.contains("1 older notes"))
+        try check(indexJournal.entries[0].title == note.title && indexJournal.syncMessage.contains("30 days"))
         indexJournal.pauseSync()
 
         // Missing sync keys do not advance the download cursor or replace local data.
@@ -415,7 +453,7 @@ final class TestJournalKeys: JournalKeyStore {
         await waiting.enableSync()
         let waitingState = try JournalVault(directory: waitingDir, cipher: JournalCipher(keys: waitingKeys)).load()
         try check(waitingState.changeToken == nil && waiting.entries.count == 1)
-        try check(waitingState.stamps.values.allSatisfy(\.pending))
+        try check(waitingState.cloudPolicyEpoch == 0, "A device missing the policy key must not upload with a separate key")
         waiting.pauseSync()
 
         // A locked Keychain keeps existing encrypted bytes unchanged and disables editing.
@@ -425,7 +463,7 @@ final class TestJournalKeys: JournalKeyStore {
         try check(locked.entries.isEmpty && locked.issue != nil)
         locked.save()
         try check(try Data(contentsOf: encryptedURL) == lockedBytes)
-        print("Storage checks passed: authenticated encryption, safe migration, permanent offline copies, direct iCloud deletion/zone recovery, expired-token recovery, upload/download, in-flight edits, account isolation and missing/locked keys.")
+        print("Storage checks passed: authenticated encryption, safe migration, file-backed memory bounds, offline search and 30-day retention, direct iCloud deletion/zone recovery, expired-token recovery, upload/download, in-flight edits, account isolation and missing/locked keys.")
     }
 
     static func check(_ condition: @autoclosure () throws -> Bool, _ message: String = "Storage check failed",

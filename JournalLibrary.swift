@@ -57,8 +57,9 @@ struct JournalLibrary: View {
     let deleteNote: (UUID) -> Void
     var showSuggestions: () -> Void = {}
 
+    @State private var diskMatches: Set<UUID> = []
     private var entries: [Entry] {
-        Array(journal.entries.filter { scope.includes($0) && JournalSearch.matches($0, query: search, groups: journal.groups) }.reversed())
+        Array(journal.entries.filter { scope.includes($0) && (JournalSearch.matches($0, query: search, groups: journal.groups) || diskMatches.contains($0.id)) }.reversed())
     }
     private var suggestedCount: Int { journal.threads.filter { $0.status.isSuggested }.count }
     @FocusState private var searchFocused: Bool
@@ -77,6 +78,12 @@ struct JournalLibrary: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(TrailTheme.mutedInk)
                     TextField("Search notes", text: $search).textFieldStyle(.plain)
                         .focused($searchFocused)
+                        .task(id: search) {
+                            diskMatches = []
+                            guard !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            let result = await journal.localSearch(search)
+                            if !Task.isCancelled { diskMatches = result }
+                        }
                         .accessibilityLabel("Search note titles, questions, text and groups")
                     if !search.isEmpty {
                         Button { search = "" } label: {
