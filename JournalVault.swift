@@ -1,0 +1,377 @@
+import Foundation
+import CryptoKit
+import Security
+
+enum JournalStorageError: LocalizedError {
+    case problem(String)
+    var errorDescription: String? {
+        switch self { case .problem(let message): return message }
+    }
+}
+
+protocol JournalKeyStore {
+    func key(id: String, synchronizable: Bool, create: Bool) throws -> SymmetricKey
+}
+
+struct JournalKeychain: JournalKeyStore {
+    func key(id: String, synchronizable: Bool, create: Bool) throws -> SymmetricKey {
+        // UUID cloud key IDs allow simultaneous first launches without replacing another device's key.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "private.humantrail.journal-keys.v1",
+            kSecAttrAccount as String: id,
+            kSecAttrSynchronizable as String: synchronizable,
+            kSecUseDataProtectionKeychain as String: true
+        ]
+        var read = query
+        read[kSecReturnData as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &item)
+        if status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 {
+            return SymmetricKey(data: bytes)
+        }
+        guard status == errSecItemNotFound, create else {
+            if status == errSecItemNotFound {
+                throw JournalStorageError.problem(synchronizable
+                    ? "The encryption key has not arrived. Enable iCloud Passwords & Keychain on both devices, unlock them, then try again."
+                    : "The local journal key is unavailable. The encrypted journal was left untouched.")
+            }
+            throw JournalStorageError.problem("Unlock this device to access the journal's Keychain (\(status)).")
+        }
+        let key = SymmetricKey(size: .bits256)
+        var add = query
+        add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+        add[kSecAttrAccessible as String] = synchronizable
+            ? kSecAttrAccessibleWhenUnlocked : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let result = SecItemAdd(add as CFDictionary, nil)
+        if result == errSecDuplicateItem {
+            return try self.key(id: id, synchronizable: synchronizable, create: false)
+        }
+        guard result == errSecSuccess else {
+            throw JournalStorageError.problem("The journal encryption key could not be stored in Keychain (\(result)).")
+        }
+        return key
+    }
+}
+
+struct JournalCipher {
+    struct Envelope: Codable {
+        var format = 1
+        let keyID: String
+        let ciphertext: Data
+    }
+    let keys: any JournalKeyStore
+
+    func seal(_ data: Data, keyID: String, cloud: Bool, context: String) throws -> Data {
+        let key = try keys.key(id: keyID, synchronizable: cloud, create: false)
+        let box = try AES.GCM.seal(data, using: key, authenticating: Data(context.utf8))
+        guard let combined = box.combined else { throw JournalStorageError.problem("Encryption failed.") }
+        return try JSONEncoder().encode(Envelope(keyID: keyID, ciphertext: combined))
+    }
+    func open(_ data: Data, cloud: Bool, context: String) throws -> Data {
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        guard envelope.format == 1 else { throw JournalStorageError.problem("Update HumanTrail to read this journal.") }
+        // Never create a replacement key while reading an existing encrypted file.
+        let key = try keys.key(id: envelope.keyID, synchronizable: cloud, create: false)
+        return try AES.GCM.open(AES.GCM.SealedBox(combined: envelope.ciphertext), using: key,
+                                authenticating: Data(context.utf8))
+    }
+}
+
+enum JournalProtectedFiles {
+    static func directory(_ url: URL) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        var excluded = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try excluded.setResourceValues(values)
+        #if os(iOS)
+        try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        #endif
+    }
+    static func write(_ data: Data, to url: URL) throws {
+        try directory(url.deletingLastPathComponent())
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+struct JournalSyncPayload: Codable {
+    var revision = UUID()
+    var modifiedAt = Date()
+    var entry: Entry?
+    var group: JournalGroup?
+    var links: [JournalLinkRevision]?
+    var name: String {
+        if let entry { return "entry.\(entry.id.uuidString)" }
+        if links != nil { return "links" }
+        return "group.\(group!.id.uuidString)"
+    }
+    func validate(name: String) throws {
+        guard [entry != nil, group != nil, links != nil].filter({ $0 }).count == 1, self.name == name else {
+            throw JournalStorageError.problem("An iCloud record could not be verified. Local notes were kept.")
+        }
+        if let links {
+            guard Set(links.map(\.id)).count == links.count,
+                  links.allSatisfy({ $0.thread == nil || ($0.thread!.id == $0.id && $0.thread!.sourceID != $0.thread!.targetID &&
+                    !$0.thread!.explanation.isEmpty && $0.thread!.explanation.count <= JournalThread.maximumExplanationLength) }) else {
+                throw JournalStorageError.problem("The synced connections could not be verified.")
+            }
+        }
+    }
+}
+
+// Connection edits and removals use per-link revisions, so offline changes to different links merge.
+// Concurrent edits to the same explanation use modification time, then the random revision as a tie breaker.
+struct JournalLinkRevision: Codable, Identifiable {
+    var id: UUID
+    var revision = UUID()
+    var modifiedAt = Date()
+    var thread: JournalThread? // nil is a persistent removal marker
+}
+
+struct JournalSyncStamp: Codable {
+    var revision: UUID
+    var baseRevision: UUID?
+    var digest: Data
+    var modifiedAt: Date
+    var pending = true
+}
+
+struct JournalVaultState: Codable {
+    var archive = JournalArchive(entries: [], groups: [])
+    var stamps: [String: JournalSyncStamp] = [:]
+    var cloudOnly: Set<UUID> = []
+    var lastOpened: [UUID: Date] = [:]
+    var account: String?
+    var syncEnabled = false
+    var cloudKeyID: String?
+    var changeToken: Data?
+    var lastSync: Date?
+    var legacyCleanupPending = false
+    var linkRevisions: [UUID: JournalLinkRevision] = [:]
+
+    static func digest<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return Data(SHA256.hash(data: try encoder.encode(value)))
+    }
+
+    mutating func reconcile(now: Date = Date()) throws {
+        try reconcileLinks(now: now)
+        for entry in archive.entries where !cloudOnly.contains(entry.id) {
+            try track(name: "entry.\(entry.id.uuidString)", digest: Self.digest(entry), now: now)
+        }
+        for group in archive.groups {
+            try track(name: "group.\(group.id.uuidString)", digest: Self.digest(group), now: now)
+        }
+    }
+    private mutating func track(name: String, digest: Data, now: Date) throws {
+        guard stamps[name]?.digest != digest else { return }
+        let old = stamps[name]
+        stamps[name] = JournalSyncStamp(revision: UUID(), baseRevision: old?.baseRevision,
+                                       digest: digest, modifiedAt: now)
+    }
+    func payload(name: String) -> JournalSyncPayload? {
+        guard let stamp = stamps[name] else { return nil }
+        if name == "links" {
+            return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, links: orderedLinks)
+        }
+        if let entry = archive.entries.first(where: { "entry.\($0.id.uuidString)" == name }), !cloudOnly.contains(entry.id) {
+            return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, entry: entry)
+        }
+        if let group = archive.groups.first(where: { "group.\($0.id.uuidString)" == name }) {
+            return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, group: group)
+        }
+        return nil
+    }
+
+    // All merges execute on the main actor between awaits. Concurrent editor changes are reconciled first.
+    @discardableResult mutating func merge(_ remote: JournalSyncPayload, forceDownload: Bool = false) throws -> Bool {
+        if let links = remote.links { try mergeLinks(links, remote: remote); return false }
+        let name = remote.name
+        let local = stamps[name]
+        if local?.revision == remote.revision {
+            stamps[name]?.baseRevision = remote.revision
+            stamps[name]?.pending = false
+            if !forceDownload { return false }
+        } else if let local, local.pending {
+            if local.baseRevision == remote.revision { return false }
+            // Keep both versions. The losing local revision supplies a stable ID for its conflict copy.
+            if var entry = payload(name: name)?.entry {
+                entry.id = local.revision
+                entry.title = entry.title.isEmpty ? "Recovered note" : entry.title + " (conflict copy)"
+                if !archive.entries.contains(where: { $0.id == entry.id }) { archive.entries.append(entry) }
+            } else if var group = payload(name: name)?.group {
+                group.id = local.revision
+                group.name += " (conflict copy)"
+                if !archive.groups.contains(where: { $0.id == group.id }) { archive.groups.append(group) }
+            }
+        }
+        if let entry = remote.entry {
+            if let index = archive.entries.firstIndex(where: { $0.id == entry.id }) { archive.entries[index] = entry }
+            else { archive.entries.append(entry) }
+            cloudOnly.remove(entry.id)
+            stamps[name] = JournalSyncStamp(revision: remote.revision, baseRevision: remote.revision,
+                                           digest: try Self.digest(entry), modifiedAt: remote.modifiedAt, pending: false)
+        } else if let group = remote.group {
+            if let index = archive.groups.firstIndex(where: { $0.id == group.id }) { archive.groups[index] = group }
+            else { archive.groups.append(group) }
+            stamps[name] = JournalSyncStamp(revision: remote.revision, baseRevision: remote.revision,
+                                           digest: try Self.digest(group), modifiedAt: remote.modifiedAt, pending: false)
+        }
+        materializeLinks()
+        try reconcile()
+        return local?.pending == true && local?.revision != remote.revision
+    }
+
+    mutating func acknowledge(_ sent: JournalSyncPayload) {
+        guard stamps[sent.name] != nil else { return }
+        stamps[sent.name]?.baseRevision = sent.revision
+        if stamps[sent.name]?.revision == sent.revision { stamps[sent.name]?.pending = false }
+    }
+
+    private var orderedLinks: [JournalLinkRevision] {
+        linkRevisions.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+    private func visibleLinks() -> [JournalThread] {
+        let active = linkRevisions.values.filter { $0.thread != nil }.sorted {
+            if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt > $1.modifiedAt }
+            return $0.revision.uuidString > $1.revision.uuidString
+        }.compactMap(\.thread)
+        return JournalThread.validThreads(active, entries: archive.entries)
+    }
+    private mutating func materializeLinks() {
+        archive.threads = visibleLinks()
+    }
+    private mutating func reconcileLinks(now: Date) throws {
+        let currentIDs = Set(archive.threads.map(\.id))
+        // A link with an endpoint not downloaded yet is retained, rather than mistaken for a deletion.
+        for thread in visibleLinks() where !currentIDs.contains(thread.id) {
+            let matches = linkRevisions.values.filter {
+                $0.thread?.connects(thread.sourceID, thread.targetID) == true
+            }.map(\.id)
+            for id in matches { linkRevisions[id] = JournalLinkRevision(id: id, modifiedAt: now, thread: nil) }
+        }
+        for thread in archive.threads {
+            if let previous = linkRevisions[thread.id]?.thread,
+               try Self.digest(previous) == Self.digest(thread) { continue }
+            linkRevisions[thread.id] = JournalLinkRevision(id: thread.id, modifiedAt: now, thread: thread)
+        }
+        if !linkRevisions.isEmpty {
+            try track(name: "links", digest: Self.digest(orderedLinks), now: now)
+        }
+    }
+    private mutating func mergeLinks(_ links: [JournalLinkRevision], remote: JournalSyncPayload) throws {
+        for incoming in links {
+            if let local = linkRevisions[incoming.id] {
+                if local.modifiedAt > incoming.modifiedAt ||
+                    (local.modifiedAt == incoming.modifiedAt && local.revision.uuidString >= incoming.revision.uuidString) { continue }
+            }
+            linkRevisions[incoming.id] = incoming
+        }
+        let mergedDigest = try Self.digest(orderedLinks)
+        let remoteDigest = try Self.digest(links.sorted { $0.id.uuidString < $1.id.uuidString })
+        let pending = mergedDigest != remoteDigest
+        let revision = pending ? (stamps["links"]?.revision ?? UUID()) : remote.revision
+        stamps["links"] = JournalSyncStamp(revision: revision, baseRevision: remote.revision,
+            digest: mergedDigest, modifiedAt: max(stamps["links"]?.modifiedAt ?? .distantPast, remote.modifiedAt), pending: pending)
+        materializeLinks()
+    }
+
+    func cacheCandidates(now: Date = Date(), keeping: UUID? = nil) -> Set<UUID> {
+        guard syncEnabled else { return [] }
+        let cutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
+        return Set(archive.entries.compactMap { entry in
+            guard entry.id != keeping, !cloudOnly.contains(entry.id),
+                  let stamp = stamps["entry.\(entry.id.uuidString)"], !stamp.pending,
+                  max(stamp.modifiedAt, lastOpened[entry.id] ?? .distantPast) < cutoff else { return nil }
+            return entry.id
+        })
+    }
+    mutating func trimCache(now: Date = Date(), keeping: UUID? = nil, verifiedIDs: Set<UUID>) {
+        let candidates = cacheCandidates(now: now, keeping: keeping).intersection(verifiedIDs)
+        for index in archive.entries.indices {
+            let entry = archive.entries[index]
+            guard candidates.contains(entry.id) else { continue }
+            // Keep only an encrypted index entry. No body, images or ink remain in the local archive.
+            var summary = Entry()
+            summary.id = entry.id
+            summary.title = entry.title
+            summary.groupID = entry.groupID
+            archive.entries[index] = summary
+            cloudOnly.insert(entry.id)
+        }
+    }
+}
+
+extension JournalVaultState {
+    private enum CodingKeys: String, CodingKey {
+        case archive, stamps, cloudOnly, lastOpened, account, syncEnabled, cloudKeyID, changeToken, lastSync
+        case legacyCleanupPending, linkRevisions
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        archive = try values.decode(JournalArchive.self, forKey: .archive)
+        stamps = try values.decodeIfPresent([String: JournalSyncStamp].self, forKey: .stamps) ?? [:]
+        cloudOnly = try values.decodeIfPresent(Set<UUID>.self, forKey: .cloudOnly) ?? []
+        lastOpened = try values.decodeIfPresent([UUID: Date].self, forKey: .lastOpened) ?? [:]
+        account = try values.decodeIfPresent(String.self, forKey: .account)
+        syncEnabled = try values.decodeIfPresent(Bool.self, forKey: .syncEnabled) ?? false
+        cloudKeyID = try values.decodeIfPresent(String.self, forKey: .cloudKeyID)
+        changeToken = try values.decodeIfPresent(Data.self, forKey: .changeToken)
+        lastSync = try values.decodeIfPresent(Date.self, forKey: .lastSync)
+        legacyCleanupPending = try values.decodeIfPresent(Bool.self, forKey: .legacyCleanupPending) ?? false
+        linkRevisions = try values.decodeIfPresent([UUID: JournalLinkRevision].self, forKey: .linkRevisions) ?? [:]
+    }
+}
+
+struct JournalVault {
+    let directory: URL
+    let cipher: JournalCipher
+    private var location: URL { directory.appendingPathComponent("journal.vault") }
+    private var legacy: URL { directory.appendingPathComponent("journal.json") }
+    static let localKeyID = "local-journal-v1"
+
+    func load() throws -> JournalVaultState {
+        if FileManager.default.fileExists(atPath: location.path) {
+            var state = try JSONDecoder().decode(JournalVaultState.self,
+                from: cipher.open(Data(contentsOf: location), cloud: false, context: "humantrail.local.v1"))
+            if state.legacyCleanupPending {
+                if FileManager.default.fileExists(atPath: legacy.path) { try FileManager.default.removeItem(at: legacy) }
+                state.legacyCleanupPending = false
+                try save(state)
+            }
+            return state
+        }
+        _ = try cipher.keys.key(id: Self.localKeyID, synchronizable: false, create: true)
+        var state = JournalVaultState()
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            state.archive = try JournalArchive.load(Data(contentsOf: legacy))
+            state.legacyCleanupPending = true
+        } else { state.archive.entries = [Entry()] }
+        if state.archive.entries.isEmpty { state.archive.entries = [Entry()] }
+        try state.reconcile()
+        try save(state)
+        // Verify the encrypted replacement before removing the former plaintext file.
+        _ = try cipher.open(Data(contentsOf: location), cloud: false, context: "humantrail.local.v1")
+        if FileManager.default.fileExists(atPath: legacy.path) { try FileManager.default.removeItem(at: legacy) }
+        if state.legacyCleanupPending {
+            state.legacyCleanupPending = false
+            try save(state)
+        }
+        return state
+    }
+    func save(_ state: JournalVaultState) throws {
+        let encrypted = try cipher.seal(JSONEncoder().encode(state), keyID: Self.localKeyID,
+                                        cloud: false, context: "humantrail.local.v1")
+        try JournalProtectedFiles.write(encrypted, to: location)
+    }
+}

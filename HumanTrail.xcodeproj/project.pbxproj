@@ -1,0 +1,52 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+ A00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2700;}; buildConfigurationList = A0000000000000000000000A; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00000000000000000000002; productRefGroup = A00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000004); };
+ A00000000000000000000002 = {isa = PBXGroup; children = (A00000000000000000000005, A00000000000000000000010, A00000000000000000000012, A00000000000000000000014, A00000000000000000000016, A00000000000000000000003, A00000000000000000000018, A0000000000000000000001A, A0000000000000000000001C, B00000000000000000000001, B00000000000000000000003, D00000000000000000000001, A0000000000000000000001E, A00000000000000000000020, 652372CBE358490C8C08F22B, AB6CAEE8BF53411A82A8E67F); sourceTree = "<group>"; };
+ A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000006); name = Products; sourceTree = "<group>"; };
+ A00000000000000000000004 = {isa = PBXNativeTarget; buildConfigurationList = A0000000000000000000000B; buildPhases = (A00000000000000000000008, A00000000000000000000009); buildRules = (); dependencies = (); name = HumanTrail; productName = HumanTrail; productReference = A00000000000000000000006; productType = "com.apple.product-type.application"; };
+ A00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HumanTrailApp.swift; sourceTree = "<group>"; };
+ A00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HumanTrail.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ A00000000000000000000007 = {isa = PBXBuildFile; fileRef = A00000000000000000000005; };
+ A00000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000007, A00000000000000000000011, A00000000000000000000013, A00000000000000000000015, A00000000000000000000017, A00000000000000000000019, A0000000000000000000001B, A0000000000000000000001D, B00000000000000000000002, B00000000000000000000004, D00000000000000000000002, A0000000000000000000001F, A00000000000000000000021, 5BC75D6F318645CF82A0AF07, 3194A0CFE8954F6F9BAC9D1B); runOnlyForDeploymentPostprocessing = 0; };
+ B00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalThreads.swift; sourceTree = "<group>"; };
+ B00000000000000000000002 = {isa = PBXBuildFile; fileRef = B00000000000000000000001; };
+ B00000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadBoard.swift; sourceTree = "<group>"; };
+ B00000000000000000000004 = {isa = PBXBuildFile; fileRef = B00000000000000000000003; };
+ A00000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WritingTools.swift; sourceTree = "<group>"; };
+ A00000000000000000000015 = {isa = PBXBuildFile; fileRef = A00000000000000000000014; };
+ A00000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalPage.swift; sourceTree = "<group>"; };
+ A00000000000000000000011 = {isa = PBXBuildFile; fileRef = A00000000000000000000010; };
+ A00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodnotesExport.swift; sourceTree = "<group>"; };
+ A00000000000000000000013 = {isa = PBXBuildFile; fileRef = A00000000000000000000012; };
+ A00000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalTyping.swift; sourceTree = "<group>"; };
+ A00000000000000000000017 = {isa = PBXBuildFile; fileRef = A00000000000000000000016; };
+ A00000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalGroups.swift; sourceTree = "<group>"; };
+ A00000000000000000000019 = {isa = PBXBuildFile; fileRef = A00000000000000000000018; };
+ A0000000000000000000001A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatGPTConnection.swift; sourceTree = "<group>"; };
+ A0000000000000000000001B = {isa = PBXBuildFile; fileRef = A0000000000000000000001A; };
+ D00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDesign.swift; sourceTree = "<group>"; };
+ D00000000000000000000002 = {isa = PBXBuildFile; fileRef = D00000000000000000000001; };
+ A0000000000000000000001C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalVault.swift; sourceTree = "<group>"; };
+ A0000000000000000000001D = {isa = PBXBuildFile; fileRef = A0000000000000000000001C; };
+ A0000000000000000000001E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalCloud.swift; sourceTree = "<group>"; };
+ A0000000000000000000001F = {isa = PBXBuildFile; fileRef = A0000000000000000000001E; };
+ A00000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalStorage.swift; sourceTree = "<group>"; };
+ A00000000000000000000021 = {isa = PBXBuildFile; fileRef = A00000000000000000000020; };
+ 652372CBE358490C8C08F22B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalLibrary.swift; sourceTree = "<group>"; };
+ 5BC75D6F318645CF82A0AF07 = {isa = PBXBuildFile; fileRef = 652372CBE358490C8C08F22B; };
+ AB6CAEE8BF53411A82A8E67F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalCommands.swift; sourceTree = "<group>"; };
+ 3194A0CFE8954F6F9BAC9D1B = {isa = PBXBuildFile; fileRef = AB6CAEE8BF53411A82A8E67F; };
+ A00000000000000000000009 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ A0000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000C, A0000000000000000000000D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ A0000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000E, A0000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+ A0000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+ A0000000000000000000000D = {isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
+ A0000000000000000000000E = {isa = XCBuildConfiguration; buildSettings = { HUMANTRAIL_ICLOUD_ENVIRONMENT = Development; CODE_SIGNING_ALLOWED = NO; CODE_SIGN_ENTITLEMENTS = HumanTrail.entitlements; "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "HumanTrail-macOS.entitlements"; INFOPLIST_KEY_HumanTrailICloudEnabled = "$(CODE_SIGNING_ALLOWED)"; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = "The Human Trail"; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle"; INFOPLIST_KEY_UILaunchScreen_Generation = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MACOSX_DEPLOYMENT_TARGET = 14.0; MARKETING_VERSION = 0.1; PRODUCT_BUNDLE_IDENTIFIER = private.humantrail.prototype; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = auto; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"; SUPPORTS_MACCATALYST = NO; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+ A0000000000000000000000F = {isa = XCBuildConfiguration; buildSettings = { HUMANTRAIL_ICLOUD_ENVIRONMENT = Production; CODE_SIGNING_ALLOWED = NO; CODE_SIGN_ENTITLEMENTS = HumanTrail.entitlements; "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "HumanTrail-macOS.entitlements"; INFOPLIST_KEY_HumanTrailICloudEnabled = "$(CODE_SIGNING_ALLOWED)"; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = "The Human Trail"; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle"; INFOPLIST_KEY_UILaunchScreen_Generation = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MACOSX_DEPLOYMENT_TARGET = 14.0; MARKETING_VERSION = 0.1; PRODUCT_BUNDLE_IDENTIFIER = private.humantrail.prototype; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = auto; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx"; SUPPORTS_MACCATALYST = NO; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+ };
+ rootObject = A00000000000000000000001;
+}

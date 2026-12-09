@@ -1,0 +1,35 @@
+import SwiftUI
+
+enum JournalSheet: String, Identifiable {
+    case groups, chatGPT, storage, threads
+    var id: String { rawValue }
+}
+
+struct JournalWindowActions {
+    let newNote: () -> Void
+    let showThreads: () -> Void
+    let showStorage: () -> Void
+}
+
+private struct JournalActionsKey: FocusedValueKey { typealias Value = JournalWindowActions }
+extension FocusedValues {
+    var journalActions: JournalWindowActions? {
+        get { self[JournalActionsKey.self] }
+        set { self[JournalActionsKey.self] = newValue }
+    }
+}
+
+struct TrailCommands: Commands {
+    @FocusedValue(\.journalActions) private var actions
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Field Note") { actions?.newNote() }.keyboardShortcut("n", modifiers: .command)
+                .disabled(actions == nil)
+        }
+        CommandMenu("Journal") {
+            Button("Red Threads") { actions?.showThreads() }.keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+            Button("Storage & Privacy") { actions?.showStorage() }.disabled(actions == nil)
+        }
+    }
+}

@@ -1,0 +1,876 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+import CloudKit
+#if os(iOS)
+import PencilKit
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+#if !EXPORT_CHECK
+@main
+#endif
+struct HumanTrailApp: App {
+    @StateObject private var journal = Journal()
+    @StateObject private var chatGPT = ChatGPTConnection()
+    var body: some Scene {
+        WindowGroup { JournalView(journal: journal, chatGPT: chatGPT).font(TrailTypography.body) }
+            #if os(macOS)
+            .defaultSize(width: 1100, height: 800)
+            #endif
+            .commands { TrailCommands() }
+    }
+}
+
+struct InkPoint: Codable { var x: Double; var y: Double }
+struct InkStroke: Codable, Identifiable {
+    var id = UUID()
+    var points: [InkPoint] = []
+    var appearance = InkAppearance()
+
+    init(points: [InkPoint] = [], appearance: InkAppearance = InkAppearance()) {
+        self.points = points
+        self.appearance = appearance
+    }
+    private enum CodingKeys: String, CodingKey { case id, points, appearance }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        points = try values.decode([InkPoint].self, forKey: .points)
+        appearance = try values.decodeIfPresent(InkAppearance.self, forKey: .appearance) ?? InkAppearance()
+    }
+}
+struct Entry: Codable, Identifiable {
+    var id = UUID()
+    var title = ""
+    var question = ""
+    var ink = Data()
+    var photoInk = Data()
+    var desktopInk: [InkStroke] = []
+    var desktopPhotoInk: [InkStroke] = []
+    var photo: Data?
+    var images: [JournalImage] = []
+    var bodyText = ""
+    var bodyParagraphStyles: [JournalParagraphRole] = []
+    var groupID: UUID?
+
+    init() {}
+    private enum CodingKeys: String, CodingKey {
+        case id, title, question, ink, photoInk, desktopInk, desktopPhotoInk, photo, images, bodyText, bodyParagraphStyles, groupID
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        title = try values.decodeIfPresent(String.self, forKey: .title) ?? ""
+        question = try values.decodeIfPresent(String.self, forKey: .question) ?? ""
+        ink = try values.decodeIfPresent(Data.self, forKey: .ink) ?? Data()
+        photoInk = try values.decodeIfPresent(Data.self, forKey: .photoInk) ?? Data()
+        desktopInk = try values.decodeIfPresent([InkStroke].self, forKey: .desktopInk) ?? []
+        desktopPhotoInk = try values.decodeIfPresent([InkStroke].self, forKey: .desktopPhotoInk) ?? []
+        photo = try values.decodeIfPresent(Data.self, forKey: .photo)
+        images = try values.decodeIfPresent([JournalImage].self, forKey: .images) ?? []
+        bodyText = try values.decodeIfPresent(String.self, forKey: .bodyText) ?? ""
+        bodyParagraphStyles = try values.decodeIfPresent([JournalParagraphRole].self, forKey: .bodyParagraphStyles) ?? []
+        groupID = try values.decodeIfPresent(UUID.self, forKey: .groupID)
+        moveLegacyPhotoToJournal()
+    }
+
+    mutating func moveLegacyPhotoToJournal() {
+        if let photo {
+            images.insert(JournalImage(data: photo,
+                                       maximumWidth: TrailLayout.pageWidth - 2 * TrailLayout.pageEdgeInset,
+                                       maximumHeight: TrailLayout.minimumPageHeight - 2 * TrailLayout.pageEdgeInset), at: 0)
+            self.photo = nil
+        }
+        desktopInk.append(contentsOf: desktopPhotoInk)
+        desktopPhotoInk = []
+        #if os(iOS)
+        if !photoInk.isEmpty,
+           let journalDrawing = ink.isEmpty ? PKDrawing() : try? PKDrawing(data: ink),
+           let photoDrawing = try? PKDrawing(data: photoInk) {
+            ink = PKDrawing(strokes: journalDrawing.strokes + photoDrawing.strokes).dataRepresentation()
+            photoInk = Data()
+        }
+        #endif
+    }
+}
+
+enum TrailTheme: String, CaseIterable {
+    case fieldJournal, expeditionDesk
+    var title: String { self == .fieldJournal ? "Field Journal" : "Expedition Desk" }
+    var icon: String { self == .fieldJournal ? "book.closed" : "pin" }
+    private var palette: TrailThemePalette {
+        self == .fieldJournal ? TrailPalette.fieldJournal : TrailPalette.expeditionDesk
+    }
+    var surface: Color { palette.surface }
+    var corner: Color { palette.corner }
+    var paper: Color { palette.paper }
+    var accent: Color { palette.accent }
+    static let ink = TrailPalette.primaryText
+    static let mutedInk = TrailPalette.secondaryText
+
+}
+
+struct TrailSurface: View {
+    let theme: TrailTheme
+    var isPage = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [isPage ? theme.paper : theme.corner, isPage ? theme.corner : theme.surface],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Canvas { context, size in
+                var marks = Path()
+                let density = isPage ? 1900 : 3200
+                for n in 0..<density {
+                    let x = CGFloat((n * 137 + n * n * 11) % 4093) / 4093 * size.width
+                    let y = CGFloat((n * 227 + n * n * 7) % 4091) / 4091 * size.height
+                    let width: CGFloat = n.isMultiple(of: 5) ? 1.35 : 0.75
+                    marks.addEllipse(in: CGRect(x: x, y: y, width: width, height: width))
+                }
+                context.fill(marks, with: .color(TrailTheme.ink.opacity(isPage ? 0.10 : 0.17)))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct FolioLabel: View {
+    let title: String
+    var color = TrailTheme.mutedInk
+
+    var body: some View {
+        Text(title)
+            .font(TrailTypography.folio)
+            .tracking(TrailTypography.folioTracking)
+            .foregroundStyle(color)
+    }
+}
+
+struct JournalView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject var journal: Journal
+    @ObservedObject var chatGPT: ChatGPTConnection
+    @State private var selected: UUID?
+    @State private var scope: JournalScope = .all
+    @State private var search = ""
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @AppStorage("humanTrail.theme") private var theme: TrailTheme = .fieldJournal
+    @AppStorage("humanTrail.autoGrouping") private var autoGrouping = false
+    @State private var exportDocument: GoodnotesDocument?
+    @State private var exportFilename = "HumanTrail"
+    @State private var presentingExport = false
+    @State private var exportIssue: String?
+    @State private var writing = InkAppearance()
+    @State private var sheet: JournalSheet?
+    @State private var pendingSuggestion: PendingGroupSuggestion?
+    @State private var groupingMessage: String?
+
+    private var selectedEntry: Entry? {
+        journal.entries.first { $0.id == selected && !journal.isCloudOnly($0.id) }
+    }
+    private var groupingKey: String {
+        guard autoGrouping, let entry = selectedEntry, entry.groupID == nil else { return "" }
+        return "\(entry.id)|\(entry.title)|\(entry.question)|\(entry.bodyText)"
+    }
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            JournalLibrary(journal: journal, selected: $selected, scope: $scope, search: $search,
+                           theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
+                           showThreads: { sheet = .threads }, showChatGPT: { sheet = .chatGPT },
+                           showStorage: { sheet = .storage })
+                .navigationTitle("The Human Trail")
+                .navigationSplitViewColumnWidth(min: TrailLayout.sidebarMinWidth, ideal: TrailLayout.sidebarIdealWidth,
+                                                max: TrailLayout.sidebarMaxWidth)
+                .toolbar { themeMenu }
+        } detail: {
+            if !journal.isReady {
+                JournalRecovery(message: journal.issue ?? "Unlock your device, then try opening your journal again.", retry: journal.retryOpening)
+                    .background { TrailSurface(theme: theme).ignoresSafeArea() }
+            } else if let selected, journal.isCloudOnly(selected) {
+                VStack(spacing: 16) {
+                    Image(systemName: "icloud.and.arrow.down").font(.largeTitle)
+                    Text("This note is in iCloud.")
+                    Text(journal.downloadMessage ?? "Connect to download it for offline use.")
+                        .font(TrailTypography.subheadline).foregroundStyle(TrailPalette.secondaryText)
+                    Button("Download Note") { Task { await journal.openEntry(selected) } }
+                        .disabled(journal.downloading)
+                    if journal.downloading { ProgressView() }
+                }.padding().multilineTextAlignment(.center)
+            } else if let selected, let binding = journal.binding(for: selected) {
+                EntryView(entry: binding, writing: $writing, groups: journal.groups,
+                          theme: theme, save: journal.scheduleSave, newNote: newNote,
+                          organize: { requestGrouping() }, grouping: chatGPT.busy)
+                    .id(selected)
+            } else {
+                JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
+                            theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads })
+            }
+        }
+        .onChange(of: selected) { _, selection in
+            journal.flushPendingChanges()
+            if selection != nil { withAnimation { columns = .detailOnly } }
+        }
+        .focusedSceneValue(\.journalActions, journal.isReady ? JournalWindowActions(
+            newNote: newNote, showThreads: { sheet = .threads }, showStorage: { sheet = .storage }) : nil)
+        .onDisappear { journal.flushPendingChanges() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { journal.flushPendingChanges() } }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in journal.flushPendingChanges() }
+        #endif
+        .task(id: selected) { if let selected { await journal.openEntry(selected) } }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { journal.save(); return }
+            while !Task.isCancelled {
+                await journal.sync()
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+            journal.accountChanged()
+        }
+        .preferredColorScheme(.light).tint(theme.accent)
+        #if os(iOS)
+        .overlay {
+            if scenePhase != .active {
+                ZStack {
+                    theme.paper.ignoresSafeArea()
+                    Label("The Human Trail", systemImage: "lock.fill")
+                        .font(TrailTypography.fieldTitle).foregroundStyle(theme.accent)
+                }
+            }
+        }
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Red Threads", systemImage: "point.3.connected.trianglepath.dotted") { sheet = .threads }
+                    .labelStyle(.iconOnly).help("Link notes and review AI connections").disabled(!journal.isReady)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Export this note as PDF") { if let selectedEntry { prepareExport(entry: selectedEntry) } }
+                        .disabled(selectedEntry == nil)
+                    Button("Export blank journal template") { prepareExport(entry: nil) }
+                } label: { Label("Export for Goodnotes", systemImage: "square.and.arrow.up") }
+                .help("Save a PDF to import into Goodnotes")
+            }
+        }
+        .fileExporter(isPresented: $presentingExport, document: exportDocument,
+                      contentType: .pdf, defaultFilename: exportFilename) { result in
+            if case .failure(let error) = result { exportIssue = error.localizedDescription }
+        }
+        .alert("Export could not be completed", isPresented: Binding(
+            get: { exportIssue != nil }, set: { if !$0 { exportIssue = nil } }
+        )) { Button("OK", role: .cancel) { exportIssue = nil } } message: { Text(exportIssue ?? "Please try again.") }
+        .sheet(item: $sheet) { destination in
+            switch destination {
+            case .groups: JournalGroupManager(journal: journal)
+            case .chatGPT: ChatGPTSettings(connection: chatGPT, automatic: $autoGrouping)
+            case .storage: JournalStorageSettings(journal: journal)
+            case .threads:
+                ThreadBoard(journal: journal, chatGPT: chatGPT, automaticGrouping: $autoGrouping,
+                            theme: theme, initialEntryID: selected) { id in
+                    scope = .all
+                    search = ""
+                    selected = id
+                }
+                #if os(macOS)
+                .frame(minWidth: 720, idealWidth: 1120, minHeight: 560, idealHeight: 740)
+                #endif
+            }
+        }
+        .alert(item: $pendingSuggestion) { pending in
+            Alert(title: Text("Move to \(pending.suggestion.name)?"), message: Text(pending.suggestion.reason),
+                  primaryButton: .default(Text("Apply Group")) { apply(pending) }, secondaryButton: .cancel())
+        }
+        .safeAreaInset(edge: .bottom) {
+            if journal.isReady, let message = journal.issue ?? groupingMessage {
+                HStack(spacing: 10) {
+                    Image(systemName: journal.issue != nil ? "exclamationmark.circle" : "checkmark.circle")
+                    Text(message).font(TrailTypography.footnote)
+                    Spacer(minLength: 4)
+                    Button(journal.issue != nil ? "Retry Save" : "Dismiss") {
+                        if journal.issue != nil { journal.save() } else { groupingMessage = nil }
+                    }.buttonStyle(.bordered)
+                }
+                .foregroundStyle(journal.issue != nil ? TrailPalette.error : TrailPalette.secondaryText)
+                .padding(12).background(.regularMaterial).accessibilityElement(children: .contain)
+            }
+        }
+        .task(id: groupingKey) {
+            guard !groupingKey.isEmpty, chatGPT.ready, !chatGPT.busy, let entry = selectedEntry,
+                  (entry.title + entry.question + entry.bodyText).count >= 10 else { return }
+            do {
+                try await Task.sleep(for: .seconds(3))
+                let suggestion = try await chatGPT.suggest(entry: entry, groups: journal.groups)
+                try Task.checkCancellation()
+                guard let latest = journal.entries.first(where: { $0.id == entry.id }), latest.groupID == nil,
+                      latest.title == entry.title, latest.question == entry.question, latest.bodyText == entry.bodyText else { return }
+                apply(PendingGroupSuggestion(entryID: entry.id, suggestion: suggestion))
+            } catch is CancellationError {} catch { groupingMessage = error.localizedDescription }
+        }
+    }
+
+    private func newNote() {
+        guard journal.isReady else { return }
+        journal.flushPendingChanges()
+        var entry = Entry()
+        entry.groupID = scope.groupID ?? (scope == .all ? selectedEntry?.groupID : nil)
+        journal.entries.append(entry)
+        journal.save()
+        selected = entry.id
+        search = ""
+        groupingMessage = nil
+    }
+    private func startWriting() {
+        if let blank = journal.entries.first(where: { scope.includes($0) && $0.isBlank && !journal.isCloudOnly($0.id) }) {
+            selected = blank.id
+        } else { newNote() }
+    }
+    private func requestGrouping() {
+        guard chatGPT.ready else { sheet = .chatGPT; return }
+        guard let entry = selectedEntry else { return }
+        Task {
+            do {
+                let suggestion = try await chatGPT.suggest(entry: entry, groups: journal.groups)
+                guard let latest = journal.entries.first(where: { $0.id == entry.id }),
+                      latest.threadTextSnapshot == entry.threadTextSnapshot, latest.groupID == entry.groupID else {
+                    groupingMessage = "The note changed while ChatGPT was reading it. Request a new group suggestion."
+                    return
+                }
+                pendingSuggestion = PendingGroupSuggestion(entryID: entry.id, suggestion: suggestion,
+                                                          snapshot: entry.threadTextSnapshot + [entry.groupID?.uuidString ?? ""])
+            } catch { groupingMessage = error.localizedDescription }
+        }
+    }
+    private func apply(_ pending: PendingGroupSuggestion) {
+        guard let index = journal.entries.firstIndex(where: { $0.id == pending.entryID }) else { return }
+        if let snapshot = pending.snapshot,
+           snapshot != journal.entries[index].threadTextSnapshot + [journal.entries[index].groupID?.uuidString ?? ""] {
+            groupingMessage = "The note changed before this suggestion was applied. Request a new suggestion."
+            return
+        }
+        let id = pending.suggestion.groupID ?? journal.addGroup(pending.suggestion.name)
+        guard let id, journal.groups.contains(where: { $0.id == id }) else { return }
+        journal.entries[index].groupID = id
+        journal.save()
+        groupingMessage = "Grouped under \(pending.suggestion.name)."
+    }
+    private func prepareExport(entry: Entry?) {
+        do {
+            exportDocument = GoodnotesDocument(data: try GoodnotesExport.pdf(entry: entry, theme: theme))
+            exportFilename = GoodnotesExport.filename(entry: entry, theme: theme)
+            presentingExport = true
+        } catch { exportIssue = error.localizedDescription }
+    }
+    private var themeMenu: some View {
+        Menu {
+            Picker("Appearance", selection: $theme) {
+                ForEach(TrailTheme.allCases, id: \.self) { theme in
+                    Label(theme.title, systemImage: theme.icon).tag(theme)
+                }
+            }
+        } label: { Label("Appearance", systemImage: "paintpalette") }
+        .help("Choose a journal appearance")
+    }
+}
+
+struct EntryView: View {
+    @Binding var entry: Entry
+    @Binding var writing: InkAppearance
+    let groups: [JournalGroup]
+    let theme: TrailTheme
+    let save: () -> Void
+    let newNote: () -> Void
+    let organize: () -> Void
+    let grouping: Bool
+    @State private var showingDetails = false
+    @State private var showingInkSettings = false
+    @State private var picker: PhotosPickerItem?
+    @State private var importingImages = false
+    @State private var imageIssue: String?
+    @State private var arrangingImages = false
+    @State private var selectedImage: UUID?
+    @State private var undoInk = 0
+    @State private var eraseInk = false
+    @State private var confirmErase = false
+    @State private var inputMode: JournalInputMode = .write
+    @State private var showAppleTools = false
+    @State private var paragraphRole: JournalParagraphRole = .body
+
+    var body: some View {
+        VStack(spacing: 0) {
+            editorToolbar
+            GeometryReader { proxy in
+                let scale = max(0.001, min(1, proxy.size.width / TrailLayout.pageWidth))
+                let paperHeight = JournalTypography.pageHeight(for: entry.bodyText, roles: entry.bodyParagraphStyles)
+                ScrollView(.vertical) {
+                ZStack {
+                    JournalPaper(theme: theme)
+                    ForEach($entry.images) { $image in
+                        PlacedJournalImage(image: $image, selected: $selectedImage,
+                                           arranging: arrangingImages, theme: theme, save: save, pageHeight: paperHeight)
+                            .allowsHitTesting(arrangingImages)
+                    }
+                    if inputMode == .type && !arrangingImages {
+                        JournalTypingView(text: $entry.bodyText, roles: $entry.bodyParagraphStyles, role: $paragraphRole, save: save)
+                            .frame(width: JournalTypography.textWidth, height: paperHeight - JournalTypography.topInset - TrailLayout.textBottom)
+                            .position(x: TrailLayout.textLeading + JournalTypography.textWidth / 2, y: JournalTypography.topInset + (paperHeight - JournalTypography.topInset - TrailLayout.textBottom) / 2)
+                    } else {
+                        JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, pageHeight: paperHeight)
+                    }
+                    #if os(iOS)
+                    PencilLayer(ink: $entry.ink, appearance: writing, showTools: showAppleTools && inputMode == .write && !arrangingImages,
+                                undo: undoInk, erase: eraseInk, save: save)
+                        .allowsHitTesting(!arrangingImages && inputMode == .write)
+                    #else
+                    DesktopLayer(strokes: $entry.desktopInk, appearance: writing, undo: undoInk, erase: eraseInk, save: save)
+                        .allowsHitTesting(!arrangingImages && inputMode == .write)
+                    #endif
+                }
+                .frame(width: TrailLayout.pageWidth, height: paperHeight)
+                .coordinateSpace(name: "journal-page")
+                .clipped()
+                .overlay {
+                    Rectangle().strokeBorder(theme.accent.opacity(TrailPalette.borderOpacity), lineWidth: 1.4)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: TrailTheme.ink.opacity(0.26), radius: 10, x: 0, y: 5)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: TrailLayout.pageWidth * scale, height: paperHeight * scale, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
+                }
+                #if os(iOS)
+                .scrollDisabled(inputMode == .write && !arrangingImages)
+                #endif
+            }
+            .padding(TrailLayout.pageViewportPadding)
+            .overlay(alignment: .bottom) {
+                if arrangingImages {
+                    Text("Drag to move · Drag the corner to resize")
+                        .font(TrailTypography.caption).padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.regularMaterial, in: Capsule()).padding(.bottom, 16)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let imageIssue {
+                HStack {
+                    Text(imageIssue).font(TrailTypography.caption).foregroundStyle(TrailPalette.error)
+                    Button("Dismiss", systemImage: "xmark") { self.imageIssue = nil }.labelStyle(.iconOnly)
+                }
+                .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(12)
+            }
+        }
+        .foregroundStyle(TrailTheme.ink)
+        .background { TrailSurface(theme: theme).ignoresSafeArea() }
+        .onChange(of: entry.title) { _, _ in save() }
+        .onChange(of: entry.question) { _, _ in save() }
+        .onChange(of: entry.groupID) { _, _ in save() }
+        .onChange(of: writing.style) { _, style in writing.width = style.defaultWidth }
+        .onChange(of: picker) { _, chosen in
+            guard let chosen else { return }
+            Task { @MainActor in
+                defer { if picker == chosen { picker = nil } }
+                do {
+                    guard let data = try await chosen.loadTransferable(type: Data.self), picker == chosen else { return }
+                    addImage(data)
+                } catch { imageIssue = "Image import failed. Please try another image." }
+            }
+        }
+        .fileImporter(isPresented: $importingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+            do {
+                for url in try result.get() {
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    addImage(try Data(contentsOf: url))
+                }
+            } catch { imageIssue = "Image import failed. Please try another image." }
+        }
+        #if os(macOS)
+        .onPasteCommand(of: [.image]) { providers in
+            for provider in providers {
+                guard let type = provider.registeredTypeIdentifiers.first(where: {
+                    UTType($0)?.conforms(to: .image) == true
+                }) else { continue }
+                provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+                    Task { @MainActor in
+                        if let data { addImage(data) }
+                        else { imageIssue = "This clipboard image could not be pasted." }
+                    }
+                }
+            }
+        }
+        #endif
+        .alert("Clear ink on this page?", isPresented: $confirmErase) {
+            Button("Clear ink", role: .destructive) { eraseInk.toggle() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var editorToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbarRow(compact: false).fixedSize(horizontal: true, vertical: false)
+            toolbarRow(compact: true)
+        }
+        .font(TrailTypography.toolbar)
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, minHeight: TrailLayout.toolbarHeight, maxHeight: TrailLayout.toolbarHeight)
+        .padding(.horizontal, TrailLayout.toolbarHorizontalPadding).padding(.vertical, TrailLayout.toolbarVerticalPadding)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func toolbarRow(compact: Bool) -> some View {
+        HStack(spacing: compact ? TrailLayout.compactToolbarSpacing : TrailLayout.toolbarSpacing) {
+            Button { showingDetails.toggle() } label: {
+                if compact {
+                    Image(systemName: "doc.text").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                } else {
+                    Label(entry.title.isEmpty ? "Untitled note" : entry.title, systemImage: "doc.text")
+                        .lineLimit(1).frame(maxWidth: 160).padding(.horizontal, 8).frame(height: 40)
+                }
+            }
+            .help("Edit title, question and group")
+            .accessibilityLabel("Note Details")
+            .popover(isPresented: $showingDetails, arrowEdge: .top) { noteDetails }
+
+            Divider().frame(height: 20).padding(.horizontal, compact ? 0 : 2)
+            if compact {
+                Menu {
+                    Button("Write with Ink", systemImage: "pencil.tip") { inputMode = .write; arrangingImages = false }
+                    Button("Type Text", systemImage: "keyboard") { inputMode = .type; arrangingImages = false }
+                } label: {
+                    Image(systemName: inputMode == .write ? "pencil.tip" : "keyboard")
+                        .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                        .background(theme.accent.opacity(TrailPalette.selectionOpacity), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .help("Choose writing or typing")
+                .accessibilityLabel("Input Mode: \(inputMode.rawValue)")
+            } else {
+                HStack(spacing: 0) {
+                    inputButton(.write, icon: "pencil.tip")
+                    inputButton(.type, icon: "keyboard")
+                }
+            }
+
+            if arrangingImages {
+                Button {
+                    arrangingImages = false
+                    selectedImage = nil
+                } label: { toolbarLabel("Done", icon: "checkmark", compact: compact) }
+                .help("Finish arranging images")
+                .accessibilityLabel("Done Arranging Images")
+            } else if inputMode == .type {
+                Menu {
+                    Picker("Text style", selection: $paragraphRole) {
+                        ForEach(JournalParagraphRole.allCases, id: \.self) { role in
+                            Text(role.label).tag(role)
+                        }
+                    }
+                } label: {
+                    toolbarLabel(paragraphRole.rawValue.capitalized, icon: "textformat", compact: compact)
+                }
+                .help("Paragraph style · fixed default sizes")
+                .accessibilityLabel("Text Style: \(paragraphRole.label)")
+            } else {
+                Button { showingInkSettings.toggle() } label: {
+                    toolbarLabel("\(writing.style.title) · \(Int(writing.width))", icon: writing.style.icon, compact: compact)
+                        .foregroundStyle(writing.color.color)
+                }
+                .help("Pen style, ink color and thickness")
+                .accessibilityLabel("Ink Settings")
+                .popover(isPresented: $showingInkSettings, arrowEdge: .top) { inkSettings }
+            }
+
+            Menu {
+                Button("Choose Image Files", systemImage: "folder") { importingImages = true }
+                PhotosPicker(selection: $picker, matching: .images) { Label("Choose from Photos", systemImage: "photo") }
+                Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
+                Divider()
+                Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
+                       systemImage: arrangingImages ? "checkmark" : "arrow.up.left.and.arrow.down.right") {
+                    arrangingImages.toggle()
+                    if !arrangingImages { selectedImage = nil }
+                }.disabled(entry.images.isEmpty)
+                if let selectedImage, arrangingImages {
+                    Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
+                        entry.images.removeAll { $0.id == selectedImage }
+                        self.selectedImage = nil
+                        if entry.images.isEmpty { arrangingImages = false }
+                        save()
+                    }
+                }
+            } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
+            .help("Add, paste or arrange images")
+            .accessibilityLabel("Add Image")
+
+            Button { undoInk += 1 } label: {
+                Image(systemName: "arrow.uturn.backward").frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
+            }
+            .disabled(arrangingImages)
+            .help("Undo last ink stroke")
+            .accessibilityLabel("Undo Stroke")
+
+            if !compact {
+            Menu {
+                #if os(iOS)
+                Button(showAppleTools ? "Hide Apple Drawing Tools" : "Show Apple Drawing Tools",
+                       systemImage: "pencil.tip.crop.circle") {
+                    inputMode = .write
+                    arrangingImages = false
+                    showAppleTools.toggle()
+                }
+                Divider()
+                #endif
+                if let selectedImage, arrangingImages {
+                    Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
+                        entry.images.removeAll { $0.id == selectedImage }
+                        self.selectedImage = nil
+                        if entry.images.isEmpty { arrangingImages = false }
+                        save()
+                    }
+                }
+                Button("Clear Ink…", systemImage: "eraser", role: .destructive) { confirmErase = true }
+                    .disabled(arrangingImages)
+            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 40) }
+            .help("More page actions")
+            .accessibilityLabel("More Page Actions")
+            }
+
+            if compact { Spacer(minLength: 0) }
+            Button(action: newNote) { toolbarLabel("New", icon: "plus", compact: compact) }
+                .foregroundStyle(theme.accent)
+                .help("Create a new note")
+                .accessibilityLabel("New Note")
+        }
+    }
+
+    private func inputButton(_ mode: JournalInputMode, icon: String) -> some View {
+        Button { inputMode = mode; arrangingImages = false } label: {
+            Label(mode.rawValue, systemImage: icon)
+                .padding(.horizontal, 10).frame(height: 36)
+                .background(inputMode == mode ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel(mode == .write ? "Write with Ink" : "Type Text")
+        .accessibilityAddTraits(inputMode == mode ? .isSelected : [])
+    }
+
+    @ViewBuilder private func toolbarLabel(_ title: String, icon: String, compact: Bool) -> some View {
+        if compact {
+            Image(systemName: icon).frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+        } else {
+            Label(title, systemImage: icon).padding(.horizontal, 8).frame(height: 40)
+        }
+    }
+
+    private var noteDetails: some View {
+        VStack(alignment: .leading, spacing: TrailLayout.fieldSpacing) {
+            HStack {
+                Text("Note details").font(TrailTypography.headline)
+                Spacer()
+                Button("Done", systemImage: "checkmark") { showingDetails = false }
+                    .labelStyle(.iconOnly).help("Close note details")
+            }
+            TextField("Title", text: $entry.title).textFieldStyle(.roundedBorder)
+                .font(TrailTypography.fieldTitle)
+                .accessibilityLabel("Note title")
+            TextField("What do you want to find out?", text: $entry.question, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                .accessibilityLabel("Research question")
+            Divider()
+            Picker("Group", selection: $entry.groupID) {
+                Text("Ungrouped").tag(Optional<UUID>.none)
+                ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
+            }.pickerStyle(.menu)
+            Button(grouping ? "Grouping…" : "Suggest a Group", systemImage: "sparkles") {
+                showingDetails = false
+                organize()
+            }
+            .disabled(grouping || (entry.title + entry.question + entry.bodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Divider()
+            Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
+                showingDetails = false
+                confirmErase = true
+            }.disabled(arrangingImages)
+        }
+        .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private var inkSettings: some View {
+        VStack(alignment: .leading, spacing: TrailLayout.sectionSpacing) {
+            Text("Writing tools").font(TrailTypography.headline)
+            Picker("Tool", selection: $writing.style) {
+                ForEach(WritingStyle.allCases, id: \.self) { style in
+                    Label(style.title, systemImage: style.icon).tag(style)
+                }
+            }.pickerStyle(.segmented).labelsHidden()
+            HStack(spacing: 8) {
+                ForEach(WritingColor.allCases, id: \.self) { color in
+                    Button { writing.color = color } label: {
+                        Circle().fill(color.color).frame(width: 25, height: 25)
+                            .padding(4)
+                            .overlay { Circle().strokeBorder(writing.color == color ? theme.accent : .clear, lineWidth: 2) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(color.title) ink")
+                    .accessibilityAddTraits(writing.color == color ? .isSelected : [])
+                    .help(color.title)
+                }
+            }
+            HStack {
+                Text("Thickness").font(TrailTypography.subheadline)
+                Slider(value: $writing.width, in: writing.style.widthRange, step: 1)
+                    .accessibilityLabel("Stroke thickness")
+                Text("\(Int(writing.width)) pt").font(TrailTypography.caption).frame(width: 38)
+            }
+            #if os(iOS)
+            Divider()
+            Button("Apple Drawing Tools", systemImage: "pencil.tip.crop.circle") {
+                showAppleTools.toggle()
+                showingInkSettings = false
+            }
+            #endif
+        }
+        .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func addImage(_ data: Data) {
+        guard journalPlatformImage(data) != nil else {
+            imageIssue = "This image could not be opened."; return
+        }
+        let image = JournalImage(data: data)
+        entry.images.append(image)
+        selectedImage = image.id
+        arrangingImages = true
+        imageIssue = nil
+        save()
+    }
+
+    private func pasteImages() {
+        #if os(iOS)
+        let images = UIPasteboard.general.images ?? []
+        let data = images.compactMap { $0.pngData() }
+        #else
+        let images = NSPasteboard.general.readObjects(forClasses: [NSImage.self]) as? [NSImage] ?? []
+        let data = images.compactMap { image in
+            image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+        }
+        #endif
+        guard !data.isEmpty else { imageIssue = "Copy an image first, then choose Paste."; return }
+        for image in data { addImage(image) }
+    }
+}
+
+#if os(iOS)
+struct PencilLayer: UIViewRepresentable {
+    @Binding var ink: Data
+    let appearance: InkAppearance
+    let showTools: Bool
+    let undo: Int
+    let erase: Bool
+    let save: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> PKCanvasView {
+        let canvas = PKCanvasView()
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.isScrollEnabled = false
+        canvas.drawingPolicy = .anyInput
+        canvas.tool = appearance.pencilTool
+        canvas.drawing = (try? PKDrawing(data: ink)) ?? PKDrawing()
+        context.coordinator.appliedInk = ink
+        canvas.delegate = context.coordinator
+        context.coordinator.toolPicker.addObserver(canvas)
+        context.coordinator.toolPicker.selectedTool = canvas.tool
+        return canvas
+    }
+    func updateUIView(_ canvas: PKCanvasView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        if coordinator.appliedAppearance != appearance {
+            canvas.tool = appearance.pencilTool
+            coordinator.toolPicker.selectedTool = canvas.tool
+            coordinator.appliedAppearance = appearance
+        }
+        if coordinator.showingTools != showTools {
+            coordinator.showingTools = showTools
+            DispatchQueue.main.async {
+                if showTools { canvas.becomeFirstResponder() }
+                coordinator.toolPicker.setVisible(showTools, forFirstResponder: canvas)
+            }
+        }
+        if coordinator.appliedInk != ink {
+            coordinator.appliedInk = ink
+            canvas.drawing = (try? PKDrawing(data: ink)) ?? PKDrawing()
+        }
+        if coordinator.lastUndo != undo {
+            coordinator.lastUndo = undo
+            DispatchQueue.main.async { canvas.undoManager?.undo() }
+        }
+        if coordinator.lastErase != erase {
+            coordinator.lastErase = erase
+            DispatchQueue.main.async { canvas.drawing = PKDrawing() }
+        }
+    }
+    static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
+        coordinator.toolPicker.setVisible(false, forFirstResponder: canvas)
+        coordinator.toolPicker.removeObserver(canvas)
+    }
+    final class Coordinator: NSObject, PKCanvasViewDelegate {
+        var parent: PencilLayer
+        var lastUndo: Int
+        var lastErase: Bool
+        var appliedInk: Data
+        let toolPicker = PKToolPicker()
+        var showingTools = false
+        var appliedAppearance: InkAppearance
+        init(_ parent: PencilLayer) {
+            self.parent = parent
+            lastUndo = parent.undo
+            lastErase = parent.erase
+            appliedInk = parent.ink
+            appliedAppearance = parent.appearance
+        }
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            let data = canvasView.drawing.strokes.isEmpty ? Data() : canvasView.drawing.dataRepresentation()
+            guard data != appliedInk else { return }
+            appliedInk = data
+            parent.ink = data
+            parent.save()
+        }
+    }
+}
+#else
+struct DesktopLayer: View {
+    @Binding var strokes: [InkStroke]
+    let appearance: InkAppearance
+    let undo: Int
+    let erase: Bool
+    let save: () -> Void
+    @State private var current = InkStroke()
+    var body: some View {
+        JournalStrokeDrawing(strokes: strokes + [current])
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged {
+                if current.points.isEmpty { current.appearance = appearance }
+                current.points.append(InkPoint(x: $0.location.x, y: $0.location.y))
+            }
+            .onEnded { _ in
+                guard !current.points.isEmpty else { return }
+                strokes.append(current); current = InkStroke(); save()
+            })
+        .onChange(of: undo) { _, _ in if !strokes.isEmpty { strokes.removeLast(); save() } }
+        .onChange(of: erase) { _, _ in strokes = []; save() }
+    }
+}
+#endif

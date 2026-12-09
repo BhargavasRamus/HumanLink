@@ -1,1 +1,106 @@
-# HumanLink
+# The Human Trail
+
+A private SwiftUI prototype with encrypted local journal storage, optional encrypted iCloud sync, and optional ChatGPT features. No third-party packages or telemetry. Writing works without an account. ChatGPT features send text to OpenAI only when requested or when automatic grouping is enabled.
+
+- Capture a field note with a title and a question.
+- Editing uses one compact icon toolbar. Open the note title/document icon for title, question and group. Pen settings open a small palette; typing shows the paragraph-style menu. Selecting a note hides the library to give the page more space. Use the sidebar icon in the window toolbar to return to notes and groups. Narrow screens use icons with accessible labels and 44-point touch targets.
+- Handwrite on a lined page with Apple Pencil or touch on iPad/iPhone; use the mouse or trackpad on Mac.
+- Choose Pen, Pencil or Highlighter, six ink colors, and stroke thickness. iPhone/iPad also offer Apple Tools with the native drawing palette, eraser and selection tools.
+- Switch to Type to enter journal text. Fixed paragraph presets are Title (26 pt), Subtitle (21 pt), Body (18 pt) and Quote (18 pt italic). Choose a preset for the current paragraph or selected paragraphs. Text wraps at the paper's right margin with every baseline on the 32-point ruling. Longer typed notes extend the page and can be scrolled in Type mode. The page zoom fits width, so changing input tools does not shrink the text.
+- Use the visible + New button to add a page. Create and rename your own groups in the library, filter the index by group, and assign notes from Note Details > Group.
+- Add or paste multiple images directly onto the lined journal page using the Image menu. Choose Move & Resize Images, drag an image to position it, and drag its corner to resize while keeping its proportions. Choose Done to write over or around images. Clear ink leaves images intact.
+- Export a completed note or a blank journal template as a PDF for Goodnotes.
+- Open **Red Threads** from the library or window toolbar to connect notes. Manual and approved connections are red; AI recommendations are yellow with a dashed line until approved. Each thread carries a short, editable explanation of what links the notes.
+- Notes, original images, image placement, typed text, groups, threads and styled ink persist locally. Handwriting transcription is not available.
+
+## Design rules
+
+All app-owned text uses Helvetica Neue. `AppDesign.swift` defines the shared font roles, theme colors, spacing, toolbar dimensions and paper coordinates. `DESIGN.md` maps each setting to its font, color and placement rules. Journal paragraph sizes and the 32-point ruling remain fixed.
+
+## Run
+
+Open HumanTrail.xcodeproj in full Xcode. Select HumanTrail and My Mac or an installed iPhone/iPad Simulator, then Run. The prototype targets macOS 14 and iOS/iPadOS 17 or newer. Command Line Tools alone cannot build the iOS app. The project deliberately disables signing; a physical-device build requires separate signing setup.
+
+## Storage and privacy
+
+Open **Storage & Privacy** in the library to enable sync or check its status. Sync is off by default. Notes save locally before any network request. Once synced, notes edited or opened in the last 30 days remain available offline; older notes retain a small encrypted index entry and download when opened. Unsynced changes and the open note are never evicted. With sync disabled, all existing offline content is retained. Pausing sync keeps the existing iCloud copies.
+
+`JournalVault.swift` encrypts the local archive with AES-256-GCM and a device-only, unlocked-device Keychain key. Images, handwriting, typed text, group names and the index are inside the encrypted archive. On iPhone/iPad, files also use complete Data Protection, and the journal is covered while inactive to avoid readable app-switcher previews. Local files use owner-only permissions and are excluded from device backups. With sync off, the device holds the only copy. The app fails closed if keys are missing or locked; it never replaces a missing key while opening existing ciphertext.
+
+`JournalCloud.swift` uses only the user's private CloudKit database. Each note, group and the connection graph is encrypted on-device before upload as a CloudKit asset. Separate cloud keys sync through iCloud Passwords & Keychain, which Apple documents as end-to-end encrypted even with standard iCloud protection: https://support.apple.com/en-us/102651. The key ID and cloud record IDs are opaque; note titles and content are not record fields. HumanTrail does not operate a journal server or hold a recovery key. Apple still sees service metadata such as record counts, sizes and sync times. An unlocked device/app can display the journal, and exported PDFs are readable files.
+
+Use the same Apple Account and enable **iCloud Passwords & Keychain** on each device. A new device may need to wait for keys before it can decrypt downloads. Keep an Apple Account recovery method: HumanTrail cannot recover lost encryption keys. Account changes pause syncing and prevent uploading an existing journal to a different account. Simultaneous note edits preserve the remote version and a complete local conflict copy, including images and ink. Sync runs after edits settle, on foreground activation, every minute while active, or through **Sync Now**. Background push syncing is not configured.
+
+Existing `journal.json` data migrates on first open. HumanTrail writes and verifies the encrypted replacement before removing the old plaintext file; a failed migration preserves the original. This cannot erase plaintext copies already captured in older backups or filesystem snapshots.
+
+Red Threads metadata syncs separately from note bodies, so a connection can be edited while an older note is cloud-only. Offline edits to different connections merge, removals retain deletion markers, and conflicting edits to one explanation use modification time with a deterministic revision tie breaker. Device clocks should be accurate. Connections arriving before their notes are retained until both endpoints appear.
+
+To activate live iCloud sync:
+
+1. Select an Apple Developer team in Xcode and enable signing (`CODE_SIGNING_ALLOWED = YES`). The generated `HumanTrailICloudEnabled` setting follows this flag. The protected Keychain requires an appropriately signed app; unsigned builds are for compilation checks.
+2. Register `private.humantrail.prototype` and enable iCloud / CloudKit for `iCloud.private.humantrail.prototype`. If changing identifiers, update the bundle ID, both entitlement files and `JournalCloudKit.containerID` together. Keep the same identifiers and Keychain access group on every device.
+3. Use `HumanTrail.entitlements` on iOS and `HumanTrail-macOS.entitlements` on macOS. Debug uses the Development CloudKit environment; Release uses Production. Use the same environment on all devices being tested. The Mac app is sandboxed; network client/server access supports CloudKit and the existing ChatGPT authorization callback.
+4. In the development container, initialize the `EncryptedJournal-v1` custom zone and `EncryptedItem` record type by enabling sync in the app. Its only content field is `payload` of type Asset. Deploy that schema to production before distributing a production build.
+5. Test a signed build on two devices: create/edit offline on both, reconnect, check conflict copies, open an older cloud-only note, pause syncing, and switch iCloud accounts. Real account/key propagation has not been verified in this development environment.
+
+Run the storage checks with injected test keys and a fake CloudKit transport (no real account or Keychain changes):
+
+```sh
+env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalStorageChecks.swift -o /private/tmp/humantrail-storage-checks -module-cache-path "$PWD/tmp/storage-module-cache"
+/private/tmp/humantrail-storage-checks
+```
+
+## Smoke test
+
+1. Create a new note using + New. Open Note Details to enter a title/question, close it, and draw two strokes; undo the second using the curved-arrow icon.
+2. Choose Image > Choose Image Files to import a photo, or copy an image and choose Image > Paste Image. Add a second image; move and resize them independently, then choose Done and circle a feature with ink.
+3. Open another note and return; then quit and launch. Title, question, image positions/sizes and ink should persist.
+4. Choose More Page Actions > Clear Ink (or Note Details > Clear Ink on narrow screens) and confirm images remain intact. Choose Image > Move & Resize Images, select an image and remove it from the Image menu; other images should remain.
+5. Resize the Mac window or rotate a simulator: ink and images should stay aligned.
+6. Choose Export for Goodnotes > Export this note as PDF. Check the title, question, images and ink in the PDF. Cancel a second export and confirm the note is unchanged.
+7. Export a blank journal template with each appearance. Import the PDF into Goodnotes and add handwriting.
+8. Switch to Type and enter several sentences. Verify wrapping at the right margin, alignment with ruled lines, persistence and export. Switch back to Write and add pen, pencil and highlighter strokes with different colors and widths.
+9. Add two named groups, assign notes and switch group filters. New Note should remain visible and create a note in the current group.
+10. Check wide and narrow editor windows: controls stay in one row, the title and question stay tucked away, and pen settings and note details dismiss back to the page.
+
+## ChatGPT subscription grouping
+
+On Mac, choose ChatGPT Grouping > Continue with ChatGPT. In the browser, use an eligible ChatGPT Plus or Pro account and authorize HumanTrail to use your plan. No API key is required. You can choose from models returned for your account, review individual AI Group suggestions, or enable automatic grouping of ungrouped notes after typing pauses. AI can select an existing group or suggest a new topic group. Notes already assigned to a group are not automatically regrouped.
+
+Requests include the current note's title, question, typed text and group names. Images and handwriting are not sent. The app uses the public Responses API with streaming and `store: false`; plan limits still apply. Registration uses PKCE, state and nonce validation, and signed identity verification against OpenAI's published keys. Credentials are stored in an owner-only directory under Application Support/HumanTrail/ChatGPT and never in the project. Signing out revokes the refresh session where possible and clears local tokens.
+
+Subscription sign-in is implemented for the Mac prototype. iPhone/iPad support encrypted storage, iCloud sync, groups, typing and drawing; subscription connection needs separate mobile work. Live AI grouping requires completing browser authorization and has not been verified with an authorized account in this development session.
+
+Official integration: https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt
+
+## Red Threads
+
+Choose a focus note on the Red Threads board, then **New Thread** to choose another note and write a one-line explanation (up to 140 characters). Manual threads are red immediately. Select an explanation to edit it; use a connection's menu to focus the other note or remove the thread. Connections work across groups and are visible from either endpoint. Wide windows show a branching board; narrow windows show the connections vertically.
+
+**Find AI Connections** uses the existing ChatGPT connection. It considers up to 40 locally available, unlinked notes and returns up to five connections with short explanations. Only titles, questions and typed text are sent to OpenAI; images and handwriting are excluded from AI requests. Yellow suggestions are saved for later review. Choose **Approve** on a suggestion to turn the same thread red, or **Dismiss Suggestion** from its menu to remove it. Existing manual or approved connections are never downgraded by AI.
+
+Check the flow with three notes: create a manual connection and verify its red line and explanation; request AI connections and verify yellow dashed suggestions; approve one and verify its line turns solid red while the explanation remains. Close and reopen the app to check that connections, explanations and approval states persist. Older journals load with an empty thread list.
+
+Thread links and review states are stored in this device's encrypted journal. Run the automated thread checks with full Xcode:
+
+```sh
+env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalThreadChecks.swift -o /tmp/humantrail-thread-checks
+/tmp/humantrail-thread-checks
+```
+
+## Goodnotes
+
+Use the share icon labeled **Export for Goodnotes** to save the selected note or a blank journal template. In Goodnotes, choose **New > Import** and select that PDF. Ready-made templates for both appearances are in `output/pdf/`.
+
+The PDF preserves the journal's layout, image positions and visible ink. Existing content becomes part of the page; Goodnotes can add new handwriting and annotations, but cannot independently move HumanTrail's exported images or strokes. This is a one-way export, not live synchronization or a native `.goodnotes` file. Goodnotes documents its PDF support and import steps at https://support.goodnotes.com/hc/en-us/articles/7353717816463-Import-files-into-Goodnotes.
+
+Existing prototype journals are migrated on load: photos from the old Photo tab and their annotations move onto the journal page, and the archive is saved in encrypted storage.
+
+To run the export/geometry/migration checks on a Mac with full Xcode:
+
+```sh
+env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalExportChecks.swift -o /tmp/humantrail-export-checks
+/tmp/humantrail-export-checks "$PWD"
+```
+
+Runs store data under the app's Application Support folder. The photo is copied into the local journal rather than modified in the Photos library. Draw on a physical iPad to assess Pencil feel and pressure behavior; Simulator can't verify hardware.

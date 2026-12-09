@@ -1,0 +1,280 @@
+import Foundation
+import CryptoKit
+import CloudKit
+
+// Compile separately from JournalExportChecks, with -D EXPORT_CHECK and all app sources.
+final class TestJournalKeys: JournalKeyStore {
+    var values: [String: SymmetricKey] = [:]
+    var unavailable = false
+    func key(id: String, synchronizable: Bool, create: Bool) throws -> SymmetricKey {
+        let name = "\(synchronizable):\(id)"
+        if unavailable { throw JournalStorageError.problem("Keychain is locked") }
+        if let key = values[name] { return key }
+        guard create else { throw JournalStorageError.problem("Key is missing") }
+        let key = SymmetricKey(size: .bits256)
+        values[name] = key
+        return key
+    }
+}
+
+@MainActor final class TestJournalCloud: JournalCloudTransport {
+    var identity = "test-account"
+    var blobs: [String: Data] = [:]
+    var failChanges = false
+    var beforeSave: (() -> Void)?
+    var accountReads = 0
+    var changeAccountOnRead: Int?
+    let directory: URL
+    init(directory: URL) { self.directory = directory }
+    func account() async throws -> String {
+        accountReads += 1
+        if accountReads == changeAccountOnRead { identity = "other-account" }
+        return identity
+    }
+    func prepare() async throws {}
+    func changes(since: Data?) async throws -> JournalCloudPage {
+        if failChanges { throw JournalStorageError.problem("Offline") }
+        return JournalCloudPage(records: try blobs.keys.sorted().map(record), token: Data([1]), moreComing: false)
+    }
+    func record(_ name: String) throws -> CKRecord {
+        let url = directory.appendingPathComponent(UUID().uuidString)
+        try JournalProtectedFiles.write(blobs[name]!, to: url)
+        let record = CKRecord(recordType: "EncryptedItem", recordID: CKRecord.ID(recordName: name, zoneID: JournalCloudKit.zoneID))
+        record["payload"] = CKAsset(fileURL: url)
+        return record
+    }
+    func fetch(_ name: String) async throws -> CKRecord? { try blobs[name].map { _ in try record(name) } }
+    func save(_ record: CKRecord) async throws -> CKRecord {
+        beforeSave?()
+        beforeSave = nil
+        blobs[record.recordID.recordName] = try Data(contentsOf: (record["payload"] as! CKAsset).fileURL!)
+        return try self.record(record.recordID.recordName)
+    }
+}
+
+@main struct JournalStorageChecks {
+    @MainActor static func main() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("humantrail-storage-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = TestJournalKeys()
+        let cipher = JournalCipher(keys: keys)
+        try expectFailure { _ = try JournalCloudKit() } // No entitlement or iCloud request in a command-line test.
+        let directory = root.appendingPathComponent("migration")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var note = Entry()
+        note.title = "PRIVATE TITLE MARKER"
+        note.bodyText = "PRIVATE BODY MARKER"
+        note.images = [JournalImage(data: Data("PRIVATE IMAGE MARKER".utf8))]
+        note.ink = Data("PRIVATE INK MARKER".utf8)
+        let archive = JournalArchive(entries: [note], groups: [JournalGroup(name: "Private group")])
+        let legacyURL = directory.appendingPathComponent("journal.json")
+        try JSONEncoder().encode(archive).write(to: legacyURL)
+        let vault = JournalVault(directory: directory, cipher: cipher)
+        let restored = try vault.load()
+        try check(restored.archive.entries[0].bodyText == note.bodyText)
+        try check(!FileManager.default.fileExists(atPath: legacyURL.path), "Plaintext migration must remove the old file")
+        let encryptedURL = directory.appendingPathComponent("journal.vault")
+        let encrypted = try Data(contentsOf: encryptedURL)
+        try check(!String(decoding: encrypted, as: UTF8.self).contains("PRIVATE"))
+        let permissions = try FileManager.default.attributesOfItem(atPath: encryptedURL.path)[.posixPermissions] as! NSNumber
+        try check(permissions.intValue == 0o600)
+        // macOS reports false for isExcludedFromBackup inside an already excluded temporary tree.
+        #if os(macOS)
+        let exclusionSize = directory.path.withCString {
+            getxattr($0, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0)
+        }
+        try check(exclusionSize > 0, "The cache directory must carry the backup-exclusion attribute")
+        #else
+        let resourceValues = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        try check(resourceValues.isExcludedFromBackup == true)
+        #endif
+
+        let absentKeys = TestJournalKeys()
+        try expectFailure { _ = try JournalVault(directory: directory, cipher: JournalCipher(keys: absentKeys)).load() }
+        try check(absentKeys.values.isEmpty, "Loading must not invent a key for existing ciphertext")
+        try check(try Data(contentsOf: encryptedURL) == encrypted)
+        var tampered = try JSONDecoder().decode(JournalCipher.Envelope.self, from: encrypted)
+        var corrupt = tampered.ciphertext
+        corrupt[corrupt.count - 1] ^= 1
+        tampered = JournalCipher.Envelope(keyID: tampered.keyID, ciphertext: corrupt)
+        try expectFailure { _ = try cipher.open(JSONEncoder().encode(tampered), cloud: false, context: "humantrail.local.v1") }
+        try expectFailure { _ = try cipher.open(encrypted, cloud: false, context: "different-record") }
+
+        // Migration failure keeps plaintext intact and does not create a partial encrypted archive.
+        let failedDir = root.appendingPathComponent("failed-migration")
+        try FileManager.default.createDirectory(at: failedDir, withIntermediateDirectories: true)
+        let badLegacy = failedDir.appendingPathComponent("journal.json")
+        let badData = Data("{ corrupt original".utf8)
+        try badData.write(to: badLegacy)
+        try expectFailure { _ = try JournalVault(directory: failedDir, cipher: cipher).load() }
+        try check(try Data(contentsOf: badLegacy) == badData)
+        try check(!FileManager.default.fileExists(atPath: failedDir.appendingPathComponent("journal.vault").path))
+
+        // Concurrent changes to a single note preserve both complete copies, including attachments.
+        let oldDate = Date().addingTimeInterval(-45 * 24 * 60 * 60)
+        var state = restored
+        let name = "entry.\(note.id.uuidString)"
+        let initial = state.payload(name: name)!
+        state.acknowledge(initial)
+        state.archive.entries[0].bodyText = "LOCAL OFFLINE EDIT"
+        try state.reconcile()
+        let remote = JournalSyncPayload(modifiedAt: oldDate, entry: note)
+        try check(try state.merge(remote))
+        try check(state.archive.entries.count == 2)
+        let copy = state.archive.entries.first { $0.id != note.id }!
+        try check(copy.bodyText == "LOCAL OFFLINE EDIT" && copy.images.count == 1 && copy.ink == note.ink)
+        _ = try state.merge(remote)
+        try check(state.archive.entries.count == 2, "Replaying a remote revision must not duplicate a conflict copy")
+
+        // An edit made while a save is in flight remains pending against the acknowledged revision.
+        var inFlight = restored
+        let sent = inFlight.payload(name: name)!
+        inFlight.archive.entries[0].bodyText = "NEWER EDIT"
+        try inFlight.reconcile()
+        inFlight.acknowledge(sent)
+        try check(inFlight.stamps[name]!.pending && inFlight.stamps[name]!.baseRevision == sent.revision)
+
+        // Recent-only caching never evicts unsynced, selected, or recently opened notes.
+        var cache = JournalVaultState(archive: archive)
+        try cache.reconcile(now: oldDate)
+        cache.syncEnabled = true
+        cache.trimCache(verifiedIDs: [note.id])
+        try check(cache.cloudOnly.isEmpty, "Unsynced content must stay offline")
+        cache.acknowledge(cache.payload(name: name)!)
+        cache.trimCache(keeping: note.id, verifiedIDs: [note.id])
+        try check(cache.cloudOnly.isEmpty)
+        cache.lastOpened[note.id] = Date()
+        cache.trimCache(verifiedIDs: [note.id])
+        try check(cache.cloudOnly.isEmpty)
+        cache.lastOpened[note.id] = oldDate
+        cache.trimCache(verifiedIDs: [])
+        try check(cache.cloudOnly.isEmpty, "An old sync acknowledgement without a verified server copy cannot evict content")
+        cache.trimCache(verifiedIDs: [note.id])
+        try check(cache.cloudOnly.contains(note.id))
+        try check(cache.archive.entries[0].bodyText.isEmpty && cache.archive.entries[0].images.isEmpty && cache.archive.entries[0].ink.isEmpty)
+        try check(cache.archive.entries[0].title == note.title, "An encrypted index remains for discovery")
+        let digestBefore = cache.stamps[name]!.digest
+        try cache.reconcile()
+        try check(cache.stamps[name]!.digest == digestBefore && !cache.stamps[name]!.pending,
+                     "Index stubs must never overwrite full cloud notes")
+
+        // Connection metadata syncs independently of note bodies, including removal markers.
+        var other = Entry(); other.title = "Second note"
+        let thread = JournalThread(sourceID: note.id, targetID: other.id, explanation: "Shared field observation", status: .manual)
+        var graph = JournalVaultState(archive: JournalArchive(entries: [note, other], groups: [], threads: [thread]))
+        try graph.reconcile(now: oldDate)
+        let graphPayload = graph.payload(name: "links")!
+        try graphPayload.validate(name: "links")
+        var target = JournalVaultState()
+        _ = try target.merge(graphPayload)
+        try check(target.archive.threads.isEmpty && target.linkRevisions.count == 1,
+                  "Links must survive before their endpoint notes arrive")
+        _ = try target.merge(JournalSyncPayload(entry: note))
+        _ = try target.merge(JournalSyncPayload(entry: other))
+        try check(target.archive.threads.count == 1 && target.archive.threads[0].explanation == thread.explanation)
+        graph.archive.threads = []
+        try graph.reconcile()
+        _ = try target.merge(graph.payload(name: "links")!)
+        try check(target.archive.threads.isEmpty && target.linkRevisions[thread.id]?.thread == nil)
+        _ = try target.merge(graphPayload)
+        try check(target.archive.threads.isEmpty, "An older device must not resurrect a removed connection")
+
+        // A full zone reload can omit a note deleted outside the app. Keep the local copy for reupload.
+        let missingCloud = TestJournalCloud(directory: root.appendingPathComponent("missing-cloud"))
+        let missingDir = root.appendingPathComponent("missing-server-copy")
+        let missingVault = JournalVault(directory: missingDir, cipher: cipher)
+        _ = try missingVault.load()
+        var missingSeed = JournalVaultState(archive: archive)
+        missingSeed.syncEnabled = true
+        missingSeed.account = missingCloud.identity
+        missingSeed.cloudKeyID = UUID().uuidString
+        _ = try keys.key(id: missingSeed.cloudKeyID!, synchronizable: true, create: true)
+        try missingSeed.reconcile(now: oldDate)
+        missingSeed.acknowledge(missingSeed.payload(name: name)!)
+        for group in archive.groups {
+            missingSeed.acknowledge(missingSeed.payload(name: "group.\(group.id.uuidString)")!)
+        }
+        try missingVault.save(missingSeed)
+        let missingJournal = Journal(directory: missingDir, keys: keys, cloud: missingCloud)
+        await missingJournal.sync()
+        try check(!missingJournal.isCloudOnly(note.id) && missingJournal.entries[0].bodyText == note.bodyText)
+        try check((try missingVault.load()).stamps[name]!.pending)
+        missingJournal.pauseSync()
+
+        // Exercise the controller through encryption, upload, eviction, download and offline failures.
+        let cloud = TestJournalCloud(directory: root.appendingPathComponent("fake-cloud"))
+        let controllerDir = root.appendingPathComponent("controller")
+        let controllerVault = JournalVault(directory: controllerDir, cipher: cipher)
+        _ = try controllerVault.load()
+        var seed = JournalVaultState(archive: archive)
+        seed.account = cloud.identity
+        seed.cloudKeyID = UUID().uuidString
+        _ = try keys.key(id: seed.cloudKeyID!, synchronizable: true, create: true)
+        seed.syncEnabled = true
+        try seed.reconcile(now: oldDate)
+        try controllerVault.save(seed)
+        let journal = Journal(directory: controllerDir, keys: keys, cloud: cloud)
+        await journal.sync()
+        try check(journal.isCloudOnly(note.id), journal.syncMessage)
+        try check(cloud.blobs[name] != nil)
+        try check(!String(decoding: cloud.blobs[name]!, as: UTF8.self).contains("PRIVATE"))
+        await journal.openEntry(note.id)
+        try check(!journal.isCloudOnly(note.id) && journal.entries[0].bodyText == note.bodyText)
+        journal.entries[0].bodyText = "UNSENT LOCAL EDIT"
+        journal.save()
+        cloud.failChanges = true
+        await journal.sync()
+        try check(journal.entries[0].bodyText == "UNSENT LOCAL EDIT" && !journal.isCloudOnly(note.id))
+        cloud.failChanges = false
+        cloud.beforeSave = { journal.entries[0].bodyText = "EDIT DURING UPLOAD"; journal.save() }
+        await journal.sync()
+        let afterUpload = try controllerVault.load()
+        try check(afterUpload.stamps[name]!.pending && journal.entries[0].bodyText == "EDIT DURING UPLOAD")
+        await journal.sync()
+        try check(!(try controllerVault.load()).stamps[name]!.pending)
+
+        // Account switching must not upload cached private content to the new account.
+        journal.entries[0].bodyText = "DO NOT UPLOAD TO OTHER ACCOUNT"
+        journal.save()
+        let beforeSwitch = cloud.blobs
+        cloud.identity = "other-account"
+        await journal.sync()
+        try check(cloud.blobs == beforeSwitch)
+        try check(journal.entries[0].bodyText == "DO NOT UPLOAD TO OTHER ACCOUNT")
+        journal.pauseSync()
+        await journal.enableSync()
+        try check(!journal.syncEnabled && cloud.blobs == beforeSwitch)
+
+        // Missing sync keys do not advance the download cursor or replace local data.
+        cloud.identity = "test-account"
+        let waitingKeys = TestJournalKeys()
+        let waitingDir = root.appendingPathComponent("waiting-for-key")
+        let waiting = Journal(directory: waitingDir, keys: waitingKeys, cloud: cloud)
+        await waiting.enableSync()
+        let waitingState = try JournalVault(directory: waitingDir, cipher: JournalCipher(keys: waitingKeys)).load()
+        try check(waitingState.changeToken == nil && waiting.entries.count == 1)
+        try check(waitingState.stamps.values.allSatisfy(\.pending))
+        waiting.pauseSync()
+
+        // A locked Keychain keeps existing encrypted bytes unchanged and disables editing.
+        keys.unavailable = true
+        let lockedBytes = try Data(contentsOf: encryptedURL)
+        let locked = Journal(directory: directory, keys: keys, cloud: cloud)
+        try check(locked.entries.isEmpty && locked.issue != nil)
+        locked.save()
+        try check(try Data(contentsOf: encryptedURL) == lockedBytes)
+        print("Storage checks passed: authenticated encryption, safe migration, conflict recovery, 30-day cache, upload/download, in-flight edits, account isolation and missing/locked keys.")
+    }
+
+    static func check(_ condition: @autoclosure () throws -> Bool, _ message: String = "Storage check failed",
+                      file: StaticString = #file, line: UInt = #line) throws {
+        let result = try condition()
+        precondition(result, message, file: file, line: line)
+    }
+
+    static func expectFailure(_ action: () throws -> Void) throws {
+        var failed = false
+        do { try action() } catch { failed = true }
+        try check(failed, "Expected operation to fail safely")
+    }
+}
