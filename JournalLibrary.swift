@@ -23,6 +23,7 @@ enum JournalScope: Hashable {
 enum JournalSearch {
     static func matches(_ entry: Entry, query: String, groups: [JournalGroup]) -> Bool {
         let tokens = query.split(whereSeparator: \.isWhitespace)
+        guard !tokens.isEmpty else { return true }
         let group = groups.first { $0.id == entry.groupID }?.name ?? ""
         let text = [entry.title, entry.question, entry.bodyText, group].joined(separator: " ")
         return tokens.allSatisfy { text.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil }
@@ -59,6 +60,7 @@ struct JournalLibrary: View {
         Array(journal.entries.filter { scope.includes($0) && JournalSearch.matches($0, query: search, groups: journal.groups) }.reversed())
     }
     private var suggestedCount: Int { journal.threads.filter { $0.status.isSuggested }.count }
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,10 +68,11 @@ struct JournalLibrary: View {
                 Button(action: newNote) {
                     Label("New Field Note", systemImage: "plus")
                         .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
-                }.buttonStyle(.borderedProminent).disabled(!journal.isReady)
+                }.buttonStyle(TrailButtonStyle(theme: theme, prominent: true)).disabled(!journal.isReady)
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(TrailTheme.mutedInk)
                     TextField("Search notes", text: $search).textFieldStyle(.plain)
+                        .focused($searchFocused)
                         .accessibilityLabel("Search note titles, questions, text and groups")
                     if !search.isEmpty {
                         Button { search = "" } label: {
@@ -78,22 +81,28 @@ struct JournalLibrary: View {
                     }
                 }
                 .padding(.horizontal, 12).frame(minHeight: TrailLayout.touchTarget)
-                .background(theme.paper.opacity(0.8), in: RoundedRectangle(cornerRadius: TrailLayout.panelRadius))
-                .overlay { RoundedRectangle(cornerRadius: TrailLayout.panelRadius).strokeBorder(theme.accent.opacity(TrailPalette.borderOpacity)) }
+                .background { TrailPanel(theme: theme) }
+                .overlay {
+                    RoundedRectangle(cornerRadius: TrailLayout.panelRadius, style: .continuous)
+                        .strokeBorder(searchFocused ? theme.accent : .clear, lineWidth: TrailLayout.controlBorderWidth)
+                        .allowsHitTesting(false)
+                }
                 Button(action: showThreads) {
                     HStack(spacing: 10) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(TrailPalette.confirmedThread)
-                        Text("Red Threads").font(TrailTypography.subheadline)
-                        Spacer(minLength: 4)
-                        if suggestedCount > 0 {
-                            Text("\(suggestedCount)").font(TrailTypography.caption)
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(TrailPalette.suggestedThread.opacity(0.3), in: Capsule())
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .foregroundStyle(TrailPalette.confirmedThread)
+                            .frame(width: TrailLayout.controlIconSize, height: TrailLayout.controlIconSize)
+                            .background(theme.paper, in: RoundedRectangle(cornerRadius: TrailLayout.controlIconRadius))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Red Threads").font(TrailTypography.action)
+                            Text(suggestedCount > 0 ? "\(suggestedCount) to review" : "Connect your observations")
+                                .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
                         }
-                        Image(systemName: "chevron.right").font(TrailTypography.caption)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
                     }.frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).disabled(!journal.isReady)
+                .buttonStyle(TrailButtonStyle(theme: theme, row: true)).disabled(!journal.isReady)
                 .accessibilityLabel("Red Threads. \(suggestedCount) AI suggestions to review")
                 if !journal.isReady {
                     VStack(alignment: .leading, spacing: 8) {
@@ -176,19 +185,32 @@ struct JournalLibrary: View {
             }.padding(.horizontal, TrailLayout.panelPadding).padding(.top, 12).padding(.bottom, 8)
         }
         .foregroundStyle(TrailTheme.ink)
+        .background(theme.paper.opacity(TrailPalette.sidebarPaperOpacity))
         .background { TrailSurface(theme: theme).ignoresSafeArea() }
     }
 
     private func scopeButton(_ title: String, icon: String, value: JournalScope, count: Int) -> some View {
-        Button { scope = value; selected = nil } label: {
-            HStack(spacing: 10) {
+        Button {
+            if scope != value { TrailFeedback.changedSelection() }
+            scope = value
+            selected = nil
+        } label: {
+            HStack(spacing: TrailLayout.controlGap) {
                 Label(title, systemImage: scope == value ? icon + ".fill" : icon).lineLimit(1)
                 Spacer(minLength: 4)
                 Text("\(count)").font(TrailTypography.caption).monospacedDigit()
+                    .foregroundStyle(TrailTheme.mutedInk)
             }
             .foregroundStyle(scope == value ? theme.accent : TrailTheme.ink)
-            .frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(scope == value ? .isSelected : [])
+            .padding(.horizontal, TrailLayout.collectionRowInset)
+            .frame(minHeight: TrailLayout.touchTarget)
+            .background(scope == value ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear,
+                        in: RoundedRectangle(cornerRadius: TrailLayout.controlRadius, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TrailButtonStyle(theme: theme, row: true))
+        .accessibilityLabel("\(title), \(count) \(count == 1 ? "note" : "notes")")
+        .accessibilityAddTraits(scope == value ? .isSelected : [])
     }
 }
 
@@ -201,7 +223,7 @@ private struct JournalLibraryRow: View {
             Image(systemName: entry.images.isEmpty ? "doc.text" : "photo.on.rectangle")
                 .foregroundStyle(theme.accent).frame(width: 24).padding(.top, 2)
             VStack(alignment: .leading, spacing: 5) {
-                Text(entry.threadTitle).font(TrailTypography.subheadline).lineLimit(2)
+                Text(entry.threadTitle).font(TrailTypography.action).lineLimit(2)
                 Text(cloudOnly ? "Available in iCloud" : entry.libraryPreview)
                     .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk).lineLimit(2)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -231,63 +253,95 @@ struct JournalHome: View {
     let showThreads: () -> Void
     let deleteNote: (UUID) -> Void
     private var notes: [Entry] { entries.filter { scope.includes($0) && !$0.isBlank } }
+    private var connectionCount: Int {
+        let ids = Set(notes.map(\.id))
+        return threads.filter { ids.contains($0.sourceID) && ids.contains($0.targetID) }.count
+    }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 14) {
-                    TrailMark().frame(width: 72, height: 72).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: TrailLayout.homeSectionSpacing) {
+                HStack(spacing: TrailLayout.homeRowSpacing) {
+                    TrailMark().frame(width: TrailLayout.homeMarkSize, height: TrailLayout.homeMarkSize).accessibilityHidden(true)
                     FolioLabel(title: "THE HUMAN TRAIL", color: theme.accent)
-                    Text(scope.title(groups: groups)).font(TrailTypography.hero)
-                    Text("Keep your observations. Follow your questions. Connect what you discover.")
-                        .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk).fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: TrailLayout.homeHeaderSpacing) {
+                    VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
+                        Text(scope.title(groups: groups)).font(TrailTypography.hero)
+                            .tracking(TrailLayout.homeTitleTracking).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("A place to notice, reflect, and follow the connections.")
+                            .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) { homeButtons }.fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 12) { homeButtons }
+                        HStack(spacing: TrailLayout.controlGap) { homeButtons }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: TrailLayout.controlGap) { homeButtons }
                     }
                 }
                 if !notes.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        FolioLabel(title: "PICK UP A THREAD", color: theme.accent)
-                        ForEach(Array(notes.reversed().prefix(4))) { entry in
-                            Button { openNote(entry.id) } label: {
-                                HStack(spacing: 14) {
-                                    Image(systemName: "doc.text").foregroundStyle(theme.accent)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(entry.threadTitle).font(TrailTypography.headline).lineLimit(1)
-                                        Text(entry.libraryPreview).font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk).lineLimit(1)
-                                    }
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "arrow.up.right").foregroundStyle(theme.accent)
-                                }.padding(TrailLayout.panelPadding).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(theme.paper.opacity(0.8), in: RoundedRectangle(cornerRadius: TrailLayout.panelRadius))
-                            }.buttonStyle(.plain)
-                                .contextMenu {
-                                    DeleteNoteButton { deleteNote(entry.id) }
-                                }
+                    VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
+                        HStack {
+                            FolioLabel(title: "YOUR LATEST PAGES", color: theme.accent)
+                            Spacer(minLength: 0)
+                            Text("\(notes.count)").font(TrailTypography.caption).monospacedDigit().foregroundStyle(TrailTheme.mutedInk)
                         }
+                        VStack(spacing: 0) {
+                            ForEach(Array(notes.reversed().prefix(4).enumerated()), id: \.element.id) { index, entry in
+                                if index > 0 {
+                                    Rectangle().fill(TrailTheme.ink.opacity(TrailPalette.controlBorderOpacity))
+                                        .frame(height: TrailLayout.controlBorderWidth)
+                                        .padding(.leading, TrailLayout.homeRowPadding)
+                                }
+                                Button { openNote(entry.id) } label: {
+                                    HStack(alignment: .top, spacing: TrailLayout.homeRowSpacing) {
+                                        Text(String(format: "%02d", index + 1))
+                                            .font(TrailTypography.folio).monospacedDigit().foregroundStyle(theme.accent)
+                                            .frame(width: TrailLayout.homeFolioWidth).padding(.top, 3)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(entry.threadTitle).font(TrailTypography.headline).lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            Text(entry.libraryPreview).font(TrailTypography.caption)
+                                                .foregroundStyle(TrailTheme.mutedInk).lineLimit(2).multilineTextAlignment(.leading)
+                                        }.frame(maxWidth: .infinity, alignment: .leading)
+                                        Image(systemName: "arrow.up.right").font(TrailTypography.caption)
+                                            .foregroundStyle(theme.accent).padding(.top, 3)
+                                    }
+                                    .padding(TrailLayout.homeRowPadding)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(TrailButtonStyle(theme: theme, row: true))
+                                .accessibilityElement(children: .combine)
+                                .contextMenu { DeleteNoteButton { deleteNote(entry.id) } }
+                            }
+                        }.background { TrailPanel(theme: theme) }
                     }
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label("Write, type, or add a photograph", systemImage: "pencil.tip")
-                        Label("Collect notes around a shared question", systemImage: "folder")
-                        Label("Draw a thread between connected ideas", systemImage: "point.3.connected.trianglepath.dotted")
-                    }.font(TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
-                }
-                if !notes.isEmpty {
-                    Text("\(notes.count) \(notes.count == 1 ? "field note" : "field notes") · \(threads.count) \(threads.count == 1 ? "connection" : "connections")")
+                    Text("\(notes.count) \(notes.count == 1 ? "field note" : "field notes") · \(connectionCount) \(connectionCount == 1 ? "connection" : "connections")")
                         .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                } else {
+                    VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
+                        FolioLabel(title: "EVERY TRAIL STARTS WITH A NOTE", color: theme.accent)
+                        Text("A passing thought. A question. Something worth keeping.")
+                            .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Label("Write, type, or add a photograph", systemImage: "pencil.tip")
+                            .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                    }
+                    .padding(TrailLayout.homeRowPadding).frame(maxWidth: .infinity, alignment: .leading)
+                    .background { TrailPanel(theme: theme) }
                 }
             }
-            .padding(32).frame(maxWidth: TrailLayout.contentMaxWidth, alignment: .leading).frame(maxWidth: .infinity)
+            .padding(TrailLayout.homePadding)
+            .frame(maxWidth: TrailLayout.contentMaxWidth, alignment: .leading).frame(maxWidth: .infinity)
         }
         .foregroundStyle(TrailTheme.ink).background { TrailSurface(theme: theme).ignoresSafeArea() }
     }
     @ViewBuilder private var homeButtons: some View {
         Button(notes.isEmpty ? "Start Writing" : "New Field Note", systemImage: "plus", action: newNote)
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .buttonStyle(TrailButtonStyle(theme: theme, prominent: true))
         if entries.count > 1 {
             Button("Explore Threads", systemImage: "point.3.connected.trianglepath.dotted", action: showThreads)
-                .buttonStyle(.bordered).controlSize(.large)
+                .buttonStyle(TrailButtonStyle(theme: theme))
         }
     }
 }

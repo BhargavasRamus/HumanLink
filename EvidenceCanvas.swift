@@ -162,7 +162,10 @@ struct EvidenceCanvas: View {
                                                y: origin.y + Double(value.translation.height / scale), rotation: origin.rotation)
             }
             .onEnded { _ in
-                if let moved = live[entry.id] { journal.placeBoardNote(entry.id, at: moved) }
+                if let moved = live[entry.id] {
+                    journal.placeBoardNote(entry.id, at: moved)
+                    TrailFeedback.placedItem()
+                }
                 live.removeValue(forKey: entry.id); dragOrigin = nil; draggedID = nil
             }
     }

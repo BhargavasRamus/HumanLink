@@ -58,7 +58,9 @@ struct Entry: Codable, Identifiable {
 
     init() {}
     var paperHeight: CGFloat {
-        let textHeight = JournalTypography.pageHeight(for: bodyText, roles: bodyParagraphStyles, images: images)
+        max(JournalTypography.pageHeight(for: bodyText, roles: bodyParagraphStyles, images: images), inkPageHeight)
+    }
+    var inkPageHeight: CGFloat {
         var inkBottom: CGFloat = desktopInk.map { stroke in
             CGFloat((stroke.points.map(\.y).max() ?? 0) + stroke.appearance.width / 2)
         }.max() ?? 0
@@ -67,7 +69,7 @@ struct Entry: Codable, Identifiable {
             inkBottom = max(inkBottom, drawing.bounds.maxY)
         }
         #endif
-        return max(textHeight, ceil((inkBottom + TrailLayout.textBottom) / TrailLayout.lineHeight) * TrailLayout.lineHeight)
+        return ceil((inkBottom + TrailLayout.textBottom) / TrailLayout.lineHeight) * TrailLayout.lineHeight
     }
     private enum CodingKeys: String, CodingKey {
         case id, title, question, ink, photoInk, desktopInk, desktopPhotoInk, photo, images, bodyText, bodyParagraphStyles, groupID
@@ -183,6 +185,7 @@ struct JournalView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var journal: Journal
     @ObservedObject var chatGPT: ChatGPTConnection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: UUID?
     @State private var scope: JournalScope = .all
     @State private var search = ""
@@ -245,7 +248,10 @@ struct JournalView: View {
         }
         .onChange(of: selected) { _, selection in
             journal.flushPendingChanges()
-            if selection != nil { withAnimation { columns = .detailOnly } }
+            if selection != nil { withAnimation(reduceMotion ? nil : TrailMotion.navigation) { columns = .detailOnly } }
+            if let selection, !journal.entries.contains(where: { $0.id == selection && $0.isBlank }) {
+                TrailFeedback.changedSelection()
+            }
         }
         .onChange(of: journal.entries.map(\.id)) { _, ids in
             if let selected, !ids.contains(selected) { self.selected = nil; columns = .all }
@@ -379,12 +385,14 @@ struct JournalView: View {
         journal.entries.append(entry)
         journal.save()
         selected = entry.id
+        TrailFeedback.completedAction()
         search = ""
         groupingMessage = nil
     }
     private func startWriting() {
         if let blank = journal.entries.first(where: { scope.includes($0) && $0.isBlank && !journal.isCloudOnly($0.id) }) {
             selected = blank.id
+            TrailFeedback.completedAction()
         } else { newNote() }
     }
     private func requestGrouping() {
@@ -435,6 +443,26 @@ struct JournalView: View {
     }
 }
 
+// Tool changes and completed ink strokes do not change typed page geometry.
+// Cache that measurement per editor; locking/removing the editor releases it.
+final class EditorPageMetrics {
+    private var text: String?
+    private var roles: [JournalParagraphRole] = []
+    private var imageBounds: [CGRect] = []
+    private var textHeight = TrailLayout.minimumPageHeight
+
+    func height(for entry: Entry) -> CGFloat {
+        let bounds = entry.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        if text != entry.bodyText || roles != entry.bodyParagraphStyles || imageBounds != bounds {
+            text = entry.bodyText
+            roles = entry.bodyParagraphStyles
+            imageBounds = bounds
+            textHeight = JournalTypography.pageHeight(for: entry.bodyText, roles: roles, images: entry.images)
+        }
+        return max(textHeight, entry.inkPageHeight)
+    }
+}
+
 struct EntryView: View {
     @Binding var entry: Entry
     @Binding var writing: InkAppearance
@@ -460,13 +488,14 @@ struct EntryView: View {
     @State private var inputMode: JournalInputMode = .write
     @State private var showAppleTools = false
     @State private var paragraphRole: JournalParagraphRole = .body
+    @State private var pageMetrics = EditorPageMetrics()
 
     var body: some View {
         VStack(spacing: 0) {
             editorToolbar
             GeometryReader { proxy in
                 let scale = max(0.001, min(1, proxy.size.width / TrailLayout.pageWidth))
-                let paperHeight = entry.paperHeight
+                let paperHeight = pageMetrics.height(for: entry)
                 ScrollView(.vertical) {
                 ZStack {
                     JournalPaper(theme: theme)
@@ -483,6 +512,7 @@ struct EntryView: View {
                             .position(x: TrailLayout.textLeading + JournalTypography.textWidth / 2, y: JournalTypography.topInset + (paperHeight - JournalTypography.topInset - TrailLayout.textBottom) / 2)
                     } else {
                         JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, images: entry.images, pageHeight: paperHeight)
+                            .equatable()
                     }
                     #if os(iOS)
                     PencilLayer(ink: $entry.ink, appearance: writing, showTools: showAppleTools && inputMode == .write && !arrangingImages,
@@ -542,7 +572,13 @@ struct EntryView: View {
         .onChange(of: entry.title) { _, _ in save() }
         .onChange(of: entry.question) { _, _ in save() }
         .onChange(of: entry.groupID) { _, _ in save() }
-        .onChange(of: writing.style) { _, style in writing.width = style.defaultWidth }
+        .onAppear { TrailFeedback.prepare() }
+        .onChange(of: inputMode) { _, _ in TrailFeedback.changedSelection() }
+        .onChange(of: writing.style) { _, style in
+            writing.width = style.defaultWidth
+            TrailFeedback.changedSelection()
+        }
+        .onChange(of: writing.color) { _, _ in TrailFeedback.changedSelection() }
         // Present from the persistent editor, rather than a transient menu item.
         .photosPicker(isPresented: $showingPhotos, selection: $picker, matching: .images)
         .task(id: picker) { @MainActor in
@@ -659,12 +695,16 @@ struct EntryView: View {
                 Button {
                     arrangingImages = false
                     selectedImage = nil
+                    TrailFeedback.completedAction()
                 } label: { toolbarLabel("Done", icon: "checkmark", compact: compact) }
                 .help("Finish arranging images")
                 .accessibilityLabel("Done Arranging Images")
             } else if inputMode == .type {
                 Menu {
-                    Picker("Text style", selection: $paragraphRole) {
+                    Picker("Text style", selection: Binding(get: { paragraphRole }, set: {
+                        if paragraphRole != $0 { TrailFeedback.changedSelection() }
+                        paragraphRole = $0
+                    })) {
                         ForEach(JournalParagraphRole.allCases, id: \.self) { role in
                             Text(role.label).tag(role)
                         }
@@ -732,7 +772,7 @@ struct EntryView: View {
                     .disabled(entry.bodyText.isEmpty)
                 Divider()
                 DeleteNoteButton(action: deleteNote)
-            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 40) }
+            } label: { Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget) }
             .help("More page actions")
             .accessibilityLabel("More Page Actions")
             }
@@ -837,7 +877,9 @@ struct EntryView: View {
             }
             HStack {
                 Text("Thickness").font(TrailTypography.subheadline)
-                Slider(value: $writing.width, in: writing.style.widthRange, step: 1)
+                Slider(value: $writing.width, in: writing.style.widthRange, step: 1) { editing in
+                    if !editing { TrailFeedback.changedSelection() }
+                }
                     .accessibilityLabel("Stroke thickness")
                 Text("\(Int(writing.width)) pt").font(TrailTypography.caption).frame(width: 38)
             }

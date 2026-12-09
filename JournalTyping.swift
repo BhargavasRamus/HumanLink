@@ -204,11 +204,18 @@ enum JournalTypography {
     }
 }
 
-struct JournalTypedContent: View {
+struct JournalTypedContent: View, Equatable {
     let text: String
     var roles: [JournalParagraphRole] = []
     var images: [JournalImage] = []
     let pageHeight: CGFloat
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight &&
+        lhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) } ==
+        rhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+    }
+
     var body: some View {
         JournalTypography.image(text: text, roles: roles, images: images, height: pageHeight - JournalTypography.topInset - TrailLayout.textBottom)?
             .resizable()

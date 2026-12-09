@@ -4,6 +4,7 @@ A private SwiftUI field journal with encrypted local storage, optional encrypted
 
 - Capture a field note with a title and a question.
 - The writing desk pairs a subtle linen background with ivory paper, a colored journal-cover edge and lighter ruling. A floating native glass toolbar uses a segmented Write/Type switch; older systems use a material toolbar.
+- Controls respond with brief press and hover feedback, with Reduce Motion support. iPhone/iPad provide light haptics for deliberate selections and completed actions. The library highlights the active collection, and the home screen keeps your latest pages in one quiet paper panel.
 - Editing uses one compact icon toolbar. Open the note title/document icon for title, question and group. Pen settings open a small palette; typing shows the paragraph-style menu. Selecting a note hides the library to give the page more space. Use the sidebar icon in the window toolbar to return to notes and groups. Narrow screens use icons with accessible labels and 44-point touch targets.
 - Handwrite on a lined page with Apple Pencil or touch on iPad/iPhone; use the mouse or trackpad on Mac.
 - Choose Pen, Pencil or Highlighter, six ink colors, and stroke thickness. iPhone/iPad also offer Apple Tools with the native drawing palette, eraser and selection tools.
@@ -37,7 +38,7 @@ iCloud is off in this build. Its compile-time local configuration uses the Mac l
 
 Open HumanTrail.xcodeproj in full Xcode. Select HumanTrail and My Mac or an installed iPhone/iPad Simulator, then Run. The prototype targets macOS 14 and iOS/iPadOS 17 or newer. Command Line Tools alone cannot build the iOS app. The project deliberately disables signing; a physical-device build requires separate signing setup.
 
-For the full Release build and regression checks, run `./Scripts/check.sh`. See `RELEASE.md` for signing, live service verification and distribution steps. `PRIVACY.md` describes the implemented data flows.
+For the full Release build and regression checks, run `./Scripts/check.sh`. Editor cache invalidation and text-raster reuse checks can also be run with `env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalInteractionChecks.swift -o /tmp/humantrail-interaction-checks`, then `/tmp/humantrail-interaction-checks`. See `RELEASE.md` for signing, live service verification and distribution steps. `PRIVACY.md` describes the implemented data flows.
 
 ## Storage and privacy
 

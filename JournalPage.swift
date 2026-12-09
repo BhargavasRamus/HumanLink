@@ -122,7 +122,11 @@ struct PlacedJournalImage: View {
                                                y: dragOrigin.y + value.translation.height), pageHeight: pageHeight)
                     }
                 }
-                .onEnded { _ in dragOrigin = nil; save() })
+                .onEnded { _ in
+                    if let dragOrigin, image.x != dragOrigin.x || image.y != dragOrigin.y { TrailFeedback.placedItem() }
+                    dragOrigin = nil
+                    save()
+                })
             .overlay(alignment: .bottomTrailing) {
                 if arranging && selected == image.id {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -137,7 +141,11 @@ struct PlacedJournalImage: View {
                                 if resizeWidth == nil { resizeWidth = image.width }
                                 image.resize(to: (resizeWidth ?? image.width) + value.translation.width, pageHeight: pageHeight)
                             }
-                            .onEnded { _ in resizeWidth = nil; save() })
+                            .onEnded { _ in
+                                if let resizeWidth, image.width != resizeWidth { TrailFeedback.placedItem() }
+                                resizeWidth = nil
+                                save()
+                            })
                         .accessibilityLabel("Resize image")
                         .accessibilityAdjustableAction { direction in
                             image.resize(to: image.width + (direction == .increment ? 20 : -20), pageHeight: pageHeight)

@@ -13,6 +13,7 @@ All app-owned text uses **Helvetica Neue**. Use its Regular, Medium, Bold and It
 | Journal body paragraph | 18 pt | Regular | Fixed size; wraps at the paper margin |
 | Journal quote paragraph | 18 pt | Italic | Fixed size; 16 pt paragraph indent |
 | Editor toolbar | 13 pt | Medium | One row; use icons when labels cannot fit |
+| Home and library actions | 14 pt | Medium | Scales with body text style |
 | General UI / settings | 14 pt on Mac; 17 pt on iOS | Regular | Scales with the platform body text style |
 | Popover heading / note index / thread card title | 17 pt | Medium | Scales with headline text style |
 | Supporting UI label | 14 pt | Regular | Scales with subheadline text style |
@@ -93,7 +94,10 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Story inspector | Ideal 310 pt width on Mac | Shows the actual reading path and adjacent relationships; adapts to a sheet on iPhone/iPad |
 | Library sidebar | 240–360 pt, ideal 280 pt | Search, collections, note previews and save status remain outside the writing canvas |
 | Home content | Maximum 560 pt width | Actions stack when horizontal space is limited |
-| Panels | 12 pt corner radius, 16 pt padding | Used for library search and home note cards |
+| Panels | 12 pt continuous corner, 0.75 pt ink border at 10% opacity | Paper at 72% opacity; faint 10 pt shadow |
+| Home | 28 pt inset, 30 pt section gaps, 18 pt note-row padding | Latest pages share one panel; actions stack on narrow screens |
+| Buttons | 10 pt continuous corner, at least 44 pt high | Filled accent for primary actions; quiet border or hover tint for secondary actions |
+| Sidebar | Paper overlay at 42% opacity | Focused search gets an accent border; selected collection keeps its tinted background |
 | Standard dialogs | 500 pt width, minimum 520 pt height on Mac | Native grouped forms; mobile dialogs adapt to the available width |
 
 ## Interaction rules
@@ -114,3 +118,11 @@ Storage & Privacy shows the number of full local note copies and an iCloud recov
 - In Type mode, clicking or tapping an unused ruled row creates empty paragraphs up to that position. Text reflows around image bounds whenever images move, resize or are removed, including in Write mode and PDF export.
 - Show guidance only while arranging images, and show errors only when an action fails. Neither takes permanent space above the page.
 - Changes to fonts must pass the ruled-baseline checks. Changes to page geometry must stay consistent between editing, placement and PDF export.
+
+## Motion, feedback and responsiveness
+
+Button presses settle in 100 ms and release in 180 ms with no extra bounce. Pointer hover adds a faint accent tint. Reduce Motion removes scaling and animated transitions; actions still update immediately. Sidebar dismissal uses a short 200 ms transition. Do not animate live ink, typing, paper zoom or text reflow.
+
+On iPhone/iPad, use a light selection haptic for an intentional tool, color, paragraph-style or collection change. Use a soft impact for a new page, a completed image/card placement, or confirming a thread. Prepare feedback while the editor is active. Do not vibrate for keystrokes, caret movement, live drags, search, autosave or background sync. On Macs with a compatible trackpad, completed image/card placements use native alignment feedback. Ordinary Mac buttons keep native feedback.
+
+Cache typed-page measurement only within each editor, keyed by the actual text, paragraph presets and image bounds. Reuse the text raster when those inputs and page height are unchanged. Ink changes must still extend the page as needed. These caches are released with the editor and never persist note contents outside journal storage.

@@ -39,6 +39,7 @@ enum TrailTypography {
     static let fieldTitle = scaled(20, face: .medium, relativeTo: .title3)
     static let hero = scaled(32, face: .bold, relativeTo: .largeTitle)
     static let toolbar = fixed(13, face: .medium)
+    static let action = scaled(14, face: .medium, relativeTo: .body)
     static let exportTitle = fixed(journalTitleSize, face: .medium)
     static let exportQuestion = fixed(16)
     static let boardTitle = fixed(17, face: .medium)
@@ -86,6 +87,13 @@ enum TrailPalette {
     static let linenWeaveOpacity = 0.035
     static let linenHighlightOpacity = 0.13
     static let paperShadowOpacity = 0.16
+    static let controlBorderOpacity = 0.10
+    static let controlHoverOpacity = 0.055
+    static let controlPressedOpacity = 0.09
+    static let cardShadowOpacity = 0.045
+    static let sidebarPaperOpacity = 0.42
+    static let panelPaperOpacity = 0.72
+    static let disabledOpacity = 0.45
     static let fieldJournalBindingShade = Color(red: 0.950, green: 0.935, blue: 0.903)
     static let expeditionDeskBindingShade = Color(red: 0.928, green: 0.913, blue: 0.877)
     static let fieldJournalCover = Color(red: 0.36, green: 0.20, blue: 0.16)
@@ -127,6 +135,23 @@ enum TrailLayout {
     static let panelRadius: CGFloat = 12
     static let panelPadding: CGFloat = 16
     static let contentMaxWidth: CGFloat = 560
+    static let homePadding: CGFloat = 28
+    static let homeSectionSpacing: CGFloat = 30
+    static let homeHeaderSpacing: CGFloat = 20
+    static let homeMarkSize: CGFloat = 42
+    static let homeRowSpacing: CGFloat = 14
+    static let homeRowPadding: CGFloat = 18
+    static let homeFolioWidth: CGFloat = 24
+    static let controlRadius: CGFloat = 10
+    static let controlBorderWidth: CGFloat = 0.75
+    static let controlIconSize: CGFloat = 30
+    static let controlIconRadius: CGFloat = 8
+    static let controlHorizontalPadding: CGFloat = 14
+    static let controlGap: CGFloat = 10
+    static let controlShadowRadius: CGFloat = 10
+    static let controlShadowOffset: CGFloat = 3
+    static let collectionRowInset: CGFloat = 8
+    static let homeTitleTracking: CGFloat = -0.6
     static let dialogWidth: CGFloat = 500
     static let dialogHeight: CGFloat = 520
     static let sidebarMinWidth: CGFloat = 240
@@ -187,6 +212,97 @@ enum TrailLayout {
 
     static var textWidth: CGFloat { pageWidth - textLeading - textTrailing }
     static var textTop: CGFloat { firstRuleY - textBaseline }
+}
+
+// Short, interruptible feedback. Never animate text layout or live ink.
+enum TrailMotion {
+    static let press = Animation.easeOut(duration: 0.10)
+    static let settle = Animation.snappy(duration: 0.18, extraBounce: 0)
+    static let navigation = Animation.easeInOut(duration: 0.20)
+    static let pressedScale: CGFloat = 0.985
+}
+
+@MainActor enum TrailFeedback {
+    #if os(iOS)
+    private static let selection = UISelectionFeedbackGenerator()
+    private static let impact = UIImpactFeedbackGenerator(style: .light)
+    #endif
+
+    static func prepare() {
+        #if os(iOS)
+        selection.prepare()
+        impact.prepare()
+        #endif
+    }
+    static func changedSelection() {
+        #if os(iOS)
+        selection.selectionChanged()
+        selection.prepare()
+        #endif
+    }
+    static func completedAction() {
+        #if os(iOS)
+        impact.impactOccurred(intensity: 0.65)
+        impact.prepare()
+        #endif
+    }
+    static func placedItem() {
+        #if os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        #else
+        completedAction()
+        #endif
+    }
+}
+
+// A shared surface keeps library controls and home cards quiet and consistent.
+struct TrailPanel: View {
+    let theme: TrailTheme
+    var body: some View {
+        RoundedRectangle(cornerRadius: TrailLayout.panelRadius, style: .continuous)
+            .fill(theme.paper.opacity(TrailPalette.panelPaperOpacity))
+            .overlay {
+                RoundedRectangle(cornerRadius: TrailLayout.panelRadius, style: .continuous)
+                    .strokeBorder(TrailTheme.ink.opacity(TrailPalette.controlBorderOpacity), lineWidth: TrailLayout.controlBorderWidth)
+            }
+            .shadow(color: TrailTheme.ink.opacity(TrailPalette.cardShadowOpacity),
+                    radius: TrailLayout.controlShadowRadius, y: TrailLayout.controlShadowOffset)
+            .allowsHitTesting(false)
+    }
+}
+
+struct TrailButtonStyle: ButtonStyle {
+    let theme: TrailTheme
+    var prominent = false
+    var row = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TrailTypography.action)
+            .padding(.horizontal, row ? 0 : TrailLayout.controlHorizontalPadding)
+            .frame(minHeight: TrailLayout.touchTarget)
+            .foregroundStyle(prominent ? TrailPalette.onAccent : TrailTheme.ink)
+            .background {
+                RoundedRectangle(cornerRadius: row ? TrailLayout.panelRadius : TrailLayout.controlRadius, style: .continuous)
+                    .fill(prominent ? theme.accent : theme.accent.opacity(configuration.isPressed ? TrailPalette.controlPressedOpacity : hovering ? TrailPalette.controlHoverOpacity : 0))
+            }
+            .overlay {
+                if !prominent && !row {
+                    RoundedRectangle(cornerRadius: TrailLayout.controlRadius, style: .continuous)
+                        .strokeBorder(TrailTheme.ink.opacity(TrailPalette.controlBorderOpacity), lineWidth: TrailLayout.controlBorderWidth)
+                }
+            }
+            .brightness(prominent && configuration.isPressed ? -TrailPalette.controlPressedOpacity : 0)
+            .opacity(enabled ? 1 : TrailPalette.disabledOpacity)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? TrailMotion.pressedScale : 1)
+            .animation(reduceMotion ? nil : (configuration.isPressed ? TrailMotion.press : TrailMotion.settle), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : TrailMotion.press, value: hovering)
+            .onHover { hovering = $0 && enabled }
+            .contentShape(Rectangle())
+    }
 }
 
 extension View {

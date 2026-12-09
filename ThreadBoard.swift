@@ -265,7 +265,7 @@ private struct BoardStoryInspector: View {
                                     }.buttonStyle(.plain).accessibilityLabel("Follow connection to \(neighbor.threadTitle). \(link.explanation)")
                                     HStack {
                                         if link.status.isSuggested {
-                                            Button("Approve", systemImage: "checkmark") { journal.approveThread(link.id) }.buttonStyle(.borderedProminent).tint(TrailPalette.confirmedThread)
+                                            Button("Approve", systemImage: "checkmark") { journal.approveThread(link.id); TrailFeedback.completedAction() }.buttonStyle(.borderedProminent).tint(TrailPalette.confirmedThread)
                                         } else { Label(link.status.label, systemImage: "checkmark.circle").font(TrailTypography.caption) }
                                         Spacer(minLength: 0)
                                         Button { review(link) } label: { Image(systemName: "pencil").frame(width: 44, height: 44) }
@@ -349,6 +349,7 @@ private struct ThreadComposer: View {
                             issue = "Choose two different notes and add a short explanation."
                             return
                         }
+                        TrailFeedback.completedAction()
                         created(sourceID)
                         dismiss()
                     }.disabled(sourceID == nil || targetID == nil || sourceID == targetID || normalized.isEmpty ||
@@ -399,6 +400,7 @@ private struct ThreadEditor: View {
                             }
                             if normalized != current.explanation, !journal.editThread(thread.id, explanation: normalized) { return }
                             journal.approveThread(thread.id)
+                            TrailFeedback.completedAction()
                             dismiss()
                         }.disabled(normalized.isEmpty || normalized.count > JournalThread.maximumExplanationLength)
                     }
