@@ -182,6 +182,51 @@ final class TestJournalKeys: JournalKeyStore {
         _ = try target.merge(graphPayload)
         try check(target.archive.threads.isEmpty, "An older device must not resurrect a removed connection")
 
+        // Deletion removes the full body and graph, survives restart, and wins over
+        // a stale offline device without producing an attachment-filled conflict copy.
+        let deletionCloud = TestJournalCloud(directory: root.appendingPathComponent("deletion-cloud"))
+        let deletingDir = root.appendingPathComponent("deleting-device")
+        let deleting = Journal(directory: deletingDir, keys: keys, cloud: deletionCloud)
+        deleting.entries = [note, other]
+        deleting.threads = [thread]
+        deleting.save()
+        await deleting.enableSync()
+        let staleDir = root.appendingPathComponent("stale-device")
+        let stale = Journal(directory: staleDir, keys: keys, cloud: deletionCloud)
+        await stale.enableSync()
+        try check(stale.entries.contains { $0.id == note.id })
+        stale.entries[stale.entries.firstIndex { $0.id == note.id }!].bodyText = "STALE OFFLINE EDIT"
+        stale.save()
+        deleting.deleteEntry(note.id)
+        try check(!deleting.entries.contains { $0.id == note.id } && deleting.threads.isEmpty)
+        let deletionVault = JournalVault(directory: deletingDir, cipher: cipher)
+        let deletedState = try deletionVault.load()
+        try check(deletedState.deletedEntries.contains(note.id) && deletedState.payload(name: name)?.entry == nil)
+        try check(deletedState.payload(name: name)?.deletedEntryID == note.id)
+        try deletedState.payload(name: name)!.validate(name: name)
+        try check(!String(decoding: JSONEncoder().encode(deletedState), as: UTF8.self).contains("PRIVATE"),
+                  "Deletion markers must not retain text, images or ink")
+        await deleting.sync()
+        await stale.sync()
+        try check(!stale.entries.contains { $0.id == note.id } && stale.threads.isEmpty)
+        try check(!stale.entries.contains { $0.bodyText == "STALE OFFLINE EDIT" }, "A deleted note must not return as a conflict copy")
+        let cloudMarker = try JSONDecoder().decode(JournalSyncPayload.self,
+            from: cipher.open(deletionCloud.blobs[name]!, cloud: true, context: name))
+        try check(cloudMarker.deletedEntryID == note.id && cloudMarker.entry == nil)
+        var replay = try deletionVault.load()
+        _ = try replay.merge(initial)
+        try check(!replay.archive.entries.contains { $0.id == note.id } && replay.stamps[name]!.pending)
+        let reloadedDeletion = Journal(directory: deletingDir, keys: keys, cloud: deletionCloud)
+        try check(!reloadedDeletion.entries.contains { $0.id == note.id })
+        // Cloud-only deletion requires no download, and deleting the last note stays empty.
+        var cloudOnlyDeletion = cache
+        cloudOnlyDeletion.deletedEntries.insert(note.id)
+        try cloudOnlyDeletion.reconcile()
+        try check(cloudOnlyDeletion.cloudOnly.isEmpty && cloudOnlyDeletion.archive.entries.isEmpty)
+        for entry in deleting.entries { deleting.deleteEntry(entry.id) }
+        try check(Journal(directory: deletingDir, keys: keys).entries.isEmpty)
+        deleting.pauseSync(); stale.pauseSync()
+
         // A full zone reload can omit a note deleted outside the app. Keep the local copy for reupload.
         let missingCloud = TestJournalCloud(directory: root.appendingPathComponent("missing-cloud"))
         let missingDir = root.appendingPathComponent("missing-server-copy")

@@ -88,7 +88,7 @@ import CryptoKit
             journal.addAIThreads(sourceID: river.id, suggestions: [AIThreadSuggestion(targetID: rain.id, explanation: "Rainfall records explain the seasonal changes at the riverbank.")])
             try render(JournalView(journal: journal, chatGPT: connection), size: CGSize(width: 1100, height: 800), to: output.appendingPathComponent("journal-library.png"))
             try render(JournalHome(entries: journal.entries, threads: journal.threads, scope: .all, groups: journal.groups,
-                                   theme: .fieldJournal, newNote: {}, openNote: { _ in }, showThreads: {}),
+                                   theme: .fieldJournal, newNote: {}, openNote: { _ in }, showThreads: {}, deleteNote: { _ in }),
                        size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("journal-home-compact.png"))
             try render(ThreadBoard(journal: journal, chatGPT: connection, automaticGrouping: .constant(false),
                                    theme: .fieldJournal, initialEntryID: river.id, openEntry: { _ in }),
@@ -97,7 +97,7 @@ import CryptoKit
             try render(ChatGPTSettings(connection: connection, automatic: .constant(false)), size: CGSize(width: 520, height: 720), to: output.appendingPathComponent("journal-chatgpt.png"))
             if let entry = journal.binding(for: river.id) {
                 let editor = EntryView(entry: entry, writing: .constant(InkAppearance()), groups: journal.groups,
-                                       theme: .fieldJournal, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false)
+                                       theme: .fieldJournal, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false, deleteNote: {})
                 try render(editor, size: CGSize(width: 820, height: 880), to: output.appendingPathComponent("journal-editor.png"))
                 try render(editor, size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("journal-editor-compact.png"))
             }

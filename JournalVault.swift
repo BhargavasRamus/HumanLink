@@ -109,13 +109,15 @@ struct JournalSyncPayload: Codable {
     var entry: Entry?
     var group: JournalGroup?
     var links: [JournalLinkRevision]?
+    var deletedEntryID: UUID?
     var name: String {
+        if let deletedEntryID { return "entry.\(deletedEntryID.uuidString)" }
         if let entry { return "entry.\(entry.id.uuidString)" }
         if links != nil { return "links" }
         return "group.\(group!.id.uuidString)"
     }
     func validate(name: String) throws {
-        guard [entry != nil, group != nil, links != nil].filter({ $0 }).count == 1, self.name == name else {
+        guard [entry != nil, group != nil, links != nil, deletedEntryID != nil].filter({ $0 }).count == 1, self.name == name else {
             throw JournalStorageError.problem("An iCloud record could not be verified. Local notes were kept.")
         }
         if let links {
@@ -157,6 +159,7 @@ struct JournalVaultState: Codable {
     var lastSync: Date?
     var legacyCleanupPending = false
     var linkRevisions: [UUID: JournalLinkRevision] = [:]
+    var deletedEntries: Set<UUID> = []
 
     static func digest<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
@@ -165,6 +168,10 @@ struct JournalVaultState: Codable {
     }
 
     mutating func reconcile(now: Date = Date()) throws {
+        for id in deletedEntries {
+            removeEntryContent(id, now: now)
+            try track(name: "entry.\(id.uuidString)", digest: Self.digest(["deletedEntryID": id.uuidString]), now: now)
+        }
         try reconcileLinks(now: now)
         for entry in archive.entries where !cloudOnly.contains(entry.id) {
             try track(name: "entry.\(entry.id.uuidString)", digest: Self.digest(entry), now: now)
@@ -181,6 +188,9 @@ struct JournalVaultState: Codable {
     }
     func payload(name: String) -> JournalSyncPayload? {
         guard let stamp = stamps[name] else { return nil }
+        if let id = deletedEntries.first(where: { "entry.\($0.uuidString)" == name }) {
+            return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, deletedEntryID: id)
+        }
         if name == "links" {
             return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, links: orderedLinks)
         }
@@ -197,6 +207,21 @@ struct JournalVaultState: Codable {
     @discardableResult mutating func merge(_ remote: JournalSyncPayload, forceDownload: Bool = false) throws -> Bool {
         if let links = remote.links { try mergeLinks(links, remote: remote); return false }
         let name = remote.name
+        // Deletion wins over stale offline edits. The same encrypted cloud record
+        // is replaced with a content-free marker, so attachments aren't retained.
+        if let id = remote.deletedEntryID {
+            deletedEntries.insert(id)
+            removeEntryContent(id, now: remote.modifiedAt)
+            stamps[name] = JournalSyncStamp(revision: remote.revision, baseRevision: remote.revision,
+                digest: try Self.digest(["deletedEntryID": id.uuidString]), modifiedAt: remote.modifiedAt, pending: false)
+            try reconcile()
+            return false
+        }
+        if let id = remote.entry?.id, deletedEntries.contains(id) {
+            stamps[name]?.baseRevision = remote.revision
+            stamps[name]?.pending = true
+            return false
+        }
         let local = stamps[name]
         if local?.revision == remote.revision {
             stamps[name]?.baseRevision = remote.revision
@@ -236,6 +261,16 @@ struct JournalVaultState: Codable {
         guard stamps[sent.name] != nil else { return }
         stamps[sent.name]?.baseRevision = sent.revision
         if stamps[sent.name]?.revision == sent.revision { stamps[sent.name]?.pending = false }
+    }
+
+    private mutating func removeEntryContent(_ id: UUID, now: Date) {
+        archive.entries.removeAll { $0.id == id }
+        archive.threads.removeAll { $0.sourceID == id || $0.targetID == id }
+        cloudOnly.remove(id)
+        lastOpened.removeValue(forKey: id)
+        for link in Array(linkRevisions.values) where link.thread?.sourceID == id || link.thread?.targetID == id {
+            linkRevisions[link.id] = JournalLinkRevision(id: link.id, modifiedAt: now, thread: nil)
+        }
     }
 
     private var orderedLinks: [JournalLinkRevision] {
@@ -284,6 +319,8 @@ struct JournalVaultState: Codable {
         stamps["links"] = JournalSyncStamp(revision: revision, baseRevision: remote.revision,
             digest: mergedDigest, modifiedAt: max(stamps["links"]?.modifiedAt ?? .distantPast, remote.modifiedAt), pending: pending)
         materializeLinks()
+        for id in deletedEntries { removeEntryContent(id, now: remote.modifiedAt) }
+        try reconcileLinks(now: remote.modifiedAt)
     }
 
     func cacheCandidates(now: Date = Date(), keeping: UUID? = nil) -> Set<UUID> {
@@ -315,7 +352,7 @@ struct JournalVaultState: Codable {
 extension JournalVaultState {
     private enum CodingKeys: String, CodingKey {
         case archive, stamps, cloudOnly, lastOpened, account, syncEnabled, cloudKeyID, changeToken, lastSync
-        case legacyCleanupPending, linkRevisions
+        case legacyCleanupPending, linkRevisions, deletedEntries
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -330,6 +367,7 @@ extension JournalVaultState {
         lastSync = try values.decodeIfPresent(Date.self, forKey: .lastSync)
         legacyCleanupPending = try values.decodeIfPresent(Bool.self, forKey: .legacyCleanupPending) ?? false
         linkRevisions = try values.decodeIfPresent([UUID: JournalLinkRevision].self, forKey: .linkRevisions) ?? [:]
+        deletedEntries = try values.decodeIfPresent(Set<UUID>.self, forKey: .deletedEntries) ?? []
     }
 }
 

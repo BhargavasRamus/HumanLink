@@ -53,6 +53,7 @@ struct JournalLibrary: View {
     let showThreads: () -> Void
     let showChatGPT: () -> Void
     let showStorage: () -> Void
+    let deleteNote: (UUID) -> Void
 
     private var entries: [Entry] {
         Array(journal.entries.filter { scope.includes($0) && JournalSearch.matches($0, query: search, groups: journal.groups) }.reversed())
@@ -127,6 +128,13 @@ struct JournalLibrary: View {
                             JournalLibraryRow(entry: entry, cloudOnly: journal.isCloudOnly(entry.id), theme: theme)
                         }
                         .listRowBackground(selected == entry.id ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear)
+                        .contextMenu {
+                            Button("Delete Note…", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("Delete", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
+                        }
+                        .accessibilityAction(named: "Delete Note") { deleteNote(entry.id) }
                     }
                     if entries.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
@@ -212,6 +220,7 @@ struct JournalHome: View {
     let newNote: () -> Void
     let openNote: (UUID) -> Void
     let showThreads: () -> Void
+    let deleteNote: (UUID) -> Void
     private var notes: [Entry] { entries.filter { scope.includes($0) && !$0.isBlank } }
     var body: some View {
         ScrollView {
@@ -243,6 +252,9 @@ struct JournalHome: View {
                                 }.padding(TrailLayout.panelPadding).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(theme.paper.opacity(0.8), in: RoundedRectangle(cornerRadius: TrailLayout.panelRadius))
                             }.buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("Delete Note…", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
+                                }
                         }
                     }
                 } else {

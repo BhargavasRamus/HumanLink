@@ -96,6 +96,7 @@ struct PlacedJournalImage: View {
     let theme: TrailTheme
     let save: () -> Void
     var pageHeight: CGFloat = TrailLayout.minimumPageHeight
+    var delete: () -> Void = {}
     @State private var dragOrigin: CGPoint?
     @State private var resizeWidth: CGFloat?
 
@@ -139,8 +140,23 @@ struct PlacedJournalImage: View {
                         }
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if arranging && selected == image.id {
+                    Button(role: .destructive, action: delete) {
+                        Image(systemName: "trash")
+                            .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                            .background(.regularMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(TrailPalette.error)
+                    .help("Delete this image").accessibilityLabel("Delete Selected Image")
+                }
+            }
+            .contextMenu {
+                if arranging { Button("Delete Image", systemImage: "trash", role: .destructive, action: delete) }
+            }
             .position(x: image.x + image.width / 2, y: image.y + image.height / 2)
             .accessibilityLabel("Journal image")
+            .accessibilityAction(named: "Delete Image", delete)
     }
 }
 

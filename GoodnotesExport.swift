@@ -63,7 +63,7 @@ private struct GoodnotesPage: View {
     let theme: TrailTheme
 
     var body: some View {
-        let paperHeight = JournalTypography.pageHeight(for: entry?.bodyText ?? "", roles: entry?.bodyParagraphStyles ?? [])
+        let paperHeight = entry?.paperHeight ?? TrailLayout.minimumPageHeight
         VStack(alignment: .leading, spacing: 22) {
             HStack {
                 FolioLabel(title: "THE HUMAN TRAIL", color: theme.accent)
@@ -87,7 +87,7 @@ private struct GoodnotesPage: View {
                         JournalImageContent(image: image)
                             .position(x: image.x + image.width / 2, y: image.y + image.height / 2)
                     }
-                    JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, pageHeight: paperHeight)
+                    JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, images: entry.images, pageHeight: paperHeight)
                     JournalStrokeDrawing(strokes: entry.desktopInk)
                     #if os(iOS)
                     if !entry.ink.isEmpty, let drawing = try? PKDrawing(data: entry.ink) {

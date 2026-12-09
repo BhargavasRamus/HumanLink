@@ -34,17 +34,65 @@ final class RuledLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     }
 }
 
+final class RuledTextContainer: NSTextContainer {
+    override var isSimpleRectangularTextContainer: Bool { imageRects.isEmpty }
+    var imageRects: [CGRect] = [] {
+        didSet { layoutManager?.textContainerChangedGeometry(self) }
+    }
+    override func lineFragmentRect(forProposedRect proposedRect: CGRect, at characterIndex: Int,
+                                   writingDirection baseWritingDirection: NSWritingDirection,
+                                   remaining remainingRect: UnsafeMutablePointer<CGRect>?) -> CGRect {
+        guard !imageRects.isEmpty else {
+            return super.lineFragmentRect(forProposedRect: proposedRect, at: characterIndex,
+                                          writingDirection: baseWritingDirection, remaining: remainingRect)
+        }
+        remainingRect?.pointee = .zero
+        var y = max(0, ceil((proposedRect.minY - 0.001) / JournalTypography.lineHeight) * JournalTypography.lineHeight)
+        let height = max(JournalTypography.lineHeight, proposedRect.height)
+        while y + height <= size.height {
+            // Keep each ruled row in one readable span. Pick the widest available
+            // side of the images, then return to full width below them.
+            let candidates = fragments(at: y, height: height)
+            if let fragment = candidates.max(by: { lhs, rhs in
+                if lhs.width != rhs.width { return lhs.width < rhs.width }
+                return baseWritingDirection == .rightToLeft ? lhs.minX < rhs.minX : lhs.minX > rhs.minX
+            }) { return fragment }
+            y += JournalTypography.lineHeight
+        }
+        return .zero
+    }
+    private func fragments(at y: CGFloat, height: CGFloat) -> [CGRect] {
+        let obstacles = imageRects.filter { $0.minY < y + JournalTypography.lineHeight && $0.maxY > y }.sorted { $0.minX < $1.minX }
+        var cursor: CGFloat = 0
+        var result: [CGRect] = []
+        for obstacle in obstacles {
+            if obstacle.minX > cursor { result.append(CGRect(x: cursor, y: y, width: obstacle.minX - cursor, height: height)) }
+            cursor = max(cursor, obstacle.maxX)
+        }
+        if cursor < size.width { result.append(CGRect(x: cursor, y: y, width: size.width - cursor, height: height)) }
+        return result
+    }
+}
+
 final class RuledTextLayout {
     let storage: NSTextStorage
     let manager = RuledLayoutManager()
-    let container: NSTextContainer
-    init(text: String, roles: [JournalParagraphRole], height: CGFloat = .greatestFiniteMagnitude) {
+    let container: RuledTextContainer
+    init(text: String, roles: [JournalParagraphRole], images: [JournalImage] = [], height: CGFloat = .greatestFiniteMagnitude) {
         storage = NSTextStorage(attributedString: JournalTypography.attributed(text, roles: roles))
-        container = NSTextContainer(size: CGSize(width: JournalTypography.textWidth, height: height))
+        container = RuledTextContainer(size: CGSize(width: JournalTypography.textWidth, height: height))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
+        updateImages(images)
         manager.ensureLayout(for: container)
+    }
+    private(set) var imageRects: [CGRect] = []
+    func updateImages(_ images: [JournalImage]) {
+        let rects = JournalTypography.exclusionRects(for: images)
+        guard rects != imageRects else { return }
+        imageRects = rects
+        container.imageRects = rects
     }
 }
 
@@ -54,6 +102,38 @@ enum JournalTypography {
     static let topInset = TrailLayout.textTop
     static let textWidth = TrailLayout.textWidth
     static let roleKey = NSAttributedString.Key("HumanTrailParagraphRole")
+
+    // Exclusions use text-container coordinates and cover whole ruled rows. Merge
+    // images per row so tiny gaps between neighbouring photos aren't used for text.
+    static func exclusionRects(for images: [JournalImage]) -> [CGRect] {
+        let bounds = CGRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)
+        let rects = images.map { image in
+            CGRect(x: image.x - TrailLayout.textLeading, y: image.y - topInset,
+                   width: image.width, height: image.height)
+                .insetBy(dx: -TrailLayout.imageTextSpacing, dy: -TrailLayout.imageTextSpacing)
+                .intersection(bounds)
+        }.filter { !$0.isNull && !$0.isEmpty }
+        guard let last = rects.map(\.maxY).max() else { return [] }
+        var result: [CGRect] = []
+        for y in stride(from: CGFloat(0), to: ceil(last / lineHeight) * lineHeight, by: lineHeight) {
+            let row = CGRect(x: 0, y: y, width: textWidth, height: lineHeight)
+            let obstacles = rects.filter { $0.intersects(row) }.sorted { $0.minX < $1.minX }
+            guard !obstacles.isEmpty else { continue }
+            var start = obstacles[0].minX
+            var end = obstacles[0].maxX
+            if start < TrailLayout.minimumTextFlowWidth { start = 0 }
+            for obstacle in obstacles.dropFirst() {
+                if obstacle.minX - end < TrailLayout.minimumTextFlowWidth { end = max(end, obstacle.maxX) }
+                else {
+                    result.append(CGRect(x: start, y: y, width: end - start, height: lineHeight))
+                    start = obstacle.minX; end = obstacle.maxX
+                }
+            }
+            if textWidth - end < TrailLayout.minimumTextFlowWidth { end = textWidth }
+            result.append(CGRect(x: start, y: y, width: end - start, height: lineHeight))
+        }
+        return result
+    }
 
     static func attributes(for role: JournalParagraphRole = .body) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
@@ -96,15 +176,16 @@ enum JournalTypography {
             return role
         }
     }
-    static func pageHeight(for text: String, roles: [JournalParagraphRole] = []) -> CGFloat {
-        let layout = RuledTextLayout(text: text + "\n ", roles: roles)
+    static func pageHeight(for text: String, roles: [JournalParagraphRole] = [], images: [JournalImage] = []) -> CGFloat {
+        let layout = RuledTextLayout(text: text + "\n ", roles: roles, images: images)
         let height = layout.manager.usedRect(for: layout.container).height
-        return max(TrailLayout.minimumPageHeight, ceil((height + 64) / lineHeight) * lineHeight)
+        let imageBottom = (images.map { $0.y + $0.height }.max() ?? 0) + TrailLayout.pageEdgeInset
+        return max(TrailLayout.minimumPageHeight, ceil(max(height + 64, imageBottom) / lineHeight) * lineHeight)
     }
-    static func image(text: String, roles: [JournalParagraphRole], height: CGFloat) -> Image? {
+    static func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat) -> Image? {
         guard !text.isEmpty else { return nil }
         let size = CGSize(width: textWidth, height: height)
-        let layout = RuledTextLayout(text: text, roles: roles, height: height)
+        let layout = RuledTextLayout(text: text, roles: roles, images: images, height: height)
         let range = layout.manager.glyphRange(for: layout.container)
         #if os(iOS)
         let image = UIGraphicsImageRenderer(size: size).image { _ in
@@ -126,9 +207,10 @@ enum JournalTypography {
 struct JournalTypedContent: View {
     let text: String
     var roles: [JournalParagraphRole] = []
+    var images: [JournalImage] = []
     let pageHeight: CGFloat
     var body: some View {
-        JournalTypography.image(text: text, roles: roles, height: pageHeight - JournalTypography.topInset - TrailLayout.textBottom)?
+        JournalTypography.image(text: text, roles: roles, images: images, height: pageHeight - JournalTypography.topInset - TrailLayout.textBottom)?
             .resizable()
             .frame(width: JournalTypography.textWidth, height: pageHeight - JournalTypography.topInset - TrailLayout.textBottom)
             .frame(width: TrailLayout.pageWidth, height: pageHeight, alignment: .topLeading)
@@ -142,10 +224,11 @@ struct JournalTypingView: UIViewRepresentable {
     @Binding var text: String
     @Binding var roles: [JournalParagraphRole]
     @Binding var role: JournalParagraphRole
+    var images: [JournalImage] = []
     let save: () -> Void
     func makeCoordinator() -> JournalTextCoordinator { JournalTextCoordinator(self) }
     func makeUIView(context: Context) -> UITextView {
-        let layout = RuledTextLayout(text: text, roles: roles)
+        let layout = RuledTextLayout(text: text, roles: roles, images: images)
         context.coordinator.layout = layout
         let view = UITextView(frame: .zero, textContainer: layout.container)
         view.backgroundColor = .clear
@@ -154,6 +237,10 @@ struct JournalTypingView: UIViewRepresentable {
         view.typingAttributes = JournalTypography.attributes(for: role)
         view.accessibilityLabel = "Journal text"
         view.delegate = context.coordinator
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(JournalTextCoordinator.tapPaper(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) { context.coordinator.update(self, view: view) }
@@ -163,12 +250,14 @@ struct JournalTypingView: NSViewRepresentable {
     @Binding var text: String
     @Binding var roles: [JournalParagraphRole]
     @Binding var role: JournalParagraphRole
+    var images: [JournalImage] = []
     let save: () -> Void
     func makeCoordinator() -> JournalTextCoordinator { JournalTextCoordinator(self) }
     func makeNSView(context: Context) -> NSTextView {
-        let layout = RuledTextLayout(text: text, roles: roles)
+        let layout = RuledTextLayout(text: text, roles: roles, images: images)
         context.coordinator.layout = layout
-        let view = NSTextView(frame: .zero, textContainer: layout.container)
+        let view = JournalPaperTextView(frame: .zero, textContainer: layout.container)
+        view.placeCaret = { [weak coordinator = context.coordinator] view, point in coordinator?.placeCaret(on: view, at: point) }
         view.drawsBackground = false
         view.isRichText = true
         view.importsGraphics = false
@@ -183,6 +272,14 @@ struct JournalTypingView: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: NSTextView, context: Context) { context.coordinator.update(self, view: view) }
+}
+
+final class JournalPaperTextView: NSTextView {
+    var placeCaret: ((NSTextView, CGPoint) -> Void)?
+    override func mouseDown(with event: NSEvent) {
+        placeCaret?(self, convert(event.locationInWindow, from: nil))
+        super.mouseDown(with: event)
+    }
 }
 #endif
 
@@ -210,6 +307,7 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
     func update(_ parent: JournalTypingView, view: JournalNativeTextView) {
         self.parent = parent
         guard let storage = layout?.storage else { return }
+        layout?.updateImages(parent.images)
         applying = true
         defer { applying = false }
         if storage.string != parent.text || JournalTypography.roles(in: storage, fallback: parent.role) != parent.roles {
@@ -242,6 +340,29 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
         applying = false
         parent.save()
     }
+    // Clicking an unused ruled row adds real empty paragraphs, so its position
+    // survives reopening and uses the same layout when exported.
+    func placeCaret(on view: JournalNativeTextView, at point: CGPoint) {
+        guard !applying, let layout, point.x >= 0, point.x <= JournalTypography.textWidth,
+              point.y >= 0, !layout.imageRects.contains(where: { $0.contains(point) }) else { return }
+        let target = floor(point.y / JournalTypography.lineHeight) * JournalTypography.lineHeight
+        layout.manager.ensureLayout(for: layout.container)
+        func lastRow() -> CGFloat {
+            if layout.manager.extraLineFragmentTextContainer != nil { return layout.manager.extraLineFragmentRect.minY }
+            let count = layout.manager.numberOfGlyphs
+            return count > 0 ? layout.manager.lineFragmentRect(forGlyphAt: count - 1, effectiveRange: nil).minY : 0
+        }
+        guard target > lastRow() else { return }
+        applying = true
+        for _ in 0...Int(target / JournalTypography.lineHeight) {
+            if lastRow() >= target { break }
+            layout.storage.append(NSAttributedString(string: "\n", attributes: JournalTypography.attributes(for: parent.role)))
+            layout.manager.ensureLayout(for: layout.container)
+        }
+        select(NSRange(location: layout.storage.length, length: 0), view: view)
+        applying = false
+        changed(view)
+    }
     private func selectionChanged(_ view: JournalNativeTextView) {
         guard !applying, let storage = layout?.storage, storage.length > 0 else { return }
         let location = min(selection(view).location, storage.length - 1)
@@ -259,3 +380,14 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
     func textViewDidChangeSelection(_ notification: Notification) { if let view = notification.object as? NSTextView { selectionChanged(view) } }
     #endif
 }
+
+#if os(iOS)
+extension JournalTextCoordinator: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+    @objc func tapPaper(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended, let view = recognizer.view as? UITextView else { return }
+        placeCaret(on: view, at: recognizer.location(in: view))
+    }
+}
+#endif

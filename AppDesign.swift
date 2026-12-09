@@ -130,6 +130,8 @@ enum TrailLayout {
     static let minimumImageWidth: CGFloat = 60
     static let imageResizeHandleSize: CGFloat = 32
     static let imageResizeHandleOffset: CGFloat = 10
+    static let imageTextSpacing: CGFloat = 12
+    static let minimumTextFlowWidth: CGFloat = 80
 
     static let toolbarHeight: CGFloat = 44
     static let toolbarVerticalPadding: CGFloat = 4

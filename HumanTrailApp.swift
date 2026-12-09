@@ -57,6 +57,18 @@ struct Entry: Codable, Identifiable {
     var groupID: UUID?
 
     init() {}
+    var paperHeight: CGFloat {
+        let textHeight = JournalTypography.pageHeight(for: bodyText, roles: bodyParagraphStyles, images: images)
+        var inkBottom: CGFloat = desktopInk.map { stroke in
+            CGFloat((stroke.points.map(\.y).max() ?? 0) + stroke.appearance.width / 2)
+        }.max() ?? 0
+        #if os(iOS)
+        if !ink.isEmpty, let drawing = try? PKDrawing(data: ink), !drawing.bounds.isEmpty {
+            inkBottom = max(inkBottom, drawing.bounds.maxY)
+        }
+        #endif
+        return max(textHeight, ceil((inkBottom + TrailLayout.textBottom) / TrailLayout.lineHeight) * TrailLayout.lineHeight)
+    }
     private enum CodingKeys: String, CodingKey {
         case id, title, question, ink, photoInk, desktopInk, desktopPhotoInk, photo, images, bodyText, bodyParagraphStyles, groupID
     }
@@ -168,6 +180,7 @@ struct JournalView: View {
     @State private var sheet: JournalSheet?
     @State private var pendingSuggestion: PendingGroupSuggestion?
     @State private var groupingMessage: String?
+    @State private var noteToDelete: Entry?
 
     private var selectedEntry: Entry? {
         journal.entries.first { $0.id == selected && !journal.isCloudOnly($0.id) }
@@ -182,7 +195,7 @@ struct JournalView: View {
             JournalLibrary(journal: journal, selected: $selected, scope: $scope, search: $search,
                            theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
                            showThreads: { sheet = .threads }, showChatGPT: { sheet = .chatGPT },
-                           showStorage: { sheet = .storage })
+                           showStorage: { sheet = .storage }, deleteNote: requestDeletion)
                 .navigationTitle("The Human Trail")
                 .navigationSplitViewColumnWidth(min: TrailLayout.sidebarMinWidth, ideal: TrailLayout.sidebarIdealWidth,
                                                 max: TrailLayout.sidebarMaxWidth)
@@ -204,16 +217,32 @@ struct JournalView: View {
             } else if let selected, let binding = journal.binding(for: selected) {
                 EntryView(entry: binding, writing: $writing, groups: journal.groups,
                           theme: theme, save: journal.scheduleSave, newNote: newNote,
-                          organize: { requestGrouping() }, grouping: chatGPT.busy)
+                          organize: { requestGrouping() }, grouping: chatGPT.busy,
+                          deleteNote: { requestDeletion(selected) })
                     .id(selected)
             } else {
                 JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
-                            theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads })
+                            theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads },
+                            deleteNote: requestDeletion)
             }
         }
         .onChange(of: selected) { _, selection in
             journal.flushPendingChanges()
             if selection != nil { withAnimation { columns = .detailOnly } }
+        }
+        .onChange(of: journal.entries.map(\.id)) { _, ids in
+            if let selected, !ids.contains(selected) { self.selected = nil; columns = .all }
+        }
+        .alert("Delete this note?", isPresented: Binding(
+            get: { noteToDelete != nil }, set: { if !$0 { noteToDelete = nil } }
+        )) {
+            Button("Delete Note", role: .destructive) {
+                if let noteToDelete { journal.deleteEntry(noteToDelete.id) }
+                noteToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { noteToDelete = nil }
+        } message: {
+            Text("\(noteToDelete?.threadTitle ?? "This note"), its text, images, ink and connections will be permanently deleted. If iCloud sync is enabled, the deletion will sync to your other devices.")
         }
         .focusedSceneValue(\.journalActions, journal.isReady ? JournalWindowActions(
             newNote: newNote, showThreads: { sheet = .threads }, showStorage: { sheet = .storage }) : nil)
@@ -322,6 +351,9 @@ struct JournalView: View {
         }
     }
 
+    private func requestDeletion(_ id: UUID) {
+        noteToDelete = journal.entries.first { $0.id == id }
+    }
     private func newNote() {
         guard journal.isReady else { return }
         journal.flushPendingChanges()
@@ -395,6 +427,7 @@ struct EntryView: View {
     let newNote: () -> Void
     let organize: () -> Void
     let grouping: Bool
+    let deleteNote: () -> Void
     @State private var showingDetails = false
     @State private var showingInkSettings = false
     @State private var picker: PhotosPickerItem?
@@ -405,6 +438,7 @@ struct EntryView: View {
     @State private var undoInk = 0
     @State private var eraseInk = false
     @State private var confirmErase = false
+    @State private var confirmClearText = false
     @State private var inputMode: JournalInputMode = .write
     @State private var showAppleTools = false
     @State private var paragraphRole: JournalParagraphRole = .body
@@ -414,21 +448,23 @@ struct EntryView: View {
             editorToolbar
             GeometryReader { proxy in
                 let scale = max(0.001, min(1, proxy.size.width / TrailLayout.pageWidth))
-                let paperHeight = JournalTypography.pageHeight(for: entry.bodyText, roles: entry.bodyParagraphStyles)
+                let paperHeight = entry.paperHeight
                 ScrollView(.vertical) {
                 ZStack {
                     JournalPaper(theme: theme)
                     ForEach($entry.images) { $image in
                         PlacedJournalImage(image: $image, selected: $selectedImage,
-                                           arranging: arrangingImages, theme: theme, save: save, pageHeight: paperHeight)
+                                           arranging: arrangingImages, theme: theme, save: save, pageHeight: paperHeight,
+                                           delete: { removeImage(image.id) })
                             .allowsHitTesting(arrangingImages)
                     }
                     if inputMode == .type && !arrangingImages {
-                        JournalTypingView(text: $entry.bodyText, roles: $entry.bodyParagraphStyles, role: $paragraphRole, save: save)
+                        JournalTypingView(text: $entry.bodyText, roles: $entry.bodyParagraphStyles, role: $paragraphRole,
+                                          images: entry.images, save: save)
                             .frame(width: JournalTypography.textWidth, height: paperHeight - JournalTypography.topInset - TrailLayout.textBottom)
                             .position(x: TrailLayout.textLeading + JournalTypography.textWidth / 2, y: JournalTypography.topInset + (paperHeight - JournalTypography.topInset - TrailLayout.textBottom) / 2)
                     } else {
-                        JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, pageHeight: paperHeight)
+                        JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, images: entry.images, pageHeight: paperHeight)
                     }
                     #if os(iOS)
                     PencilLayer(ink: $entry.ink, appearance: writing, showTools: showAppleTools && inputMode == .write && !arrangingImages,
@@ -518,6 +554,14 @@ struct EntryView: View {
             Button("Clear ink", role: .destructive) { eraseInk.toggle() }
             Button("Cancel", role: .cancel) {}
         }
+        .alert("Clear typed text on this page?", isPresented: $confirmClearText) {
+            Button("Clear Text", role: .destructive) {
+                entry.bodyText = ""
+                entry.bodyParagraphStyles = []
+                save()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("All typed text will be removed. Images and ink will stay on the page.") }
     }
 
     private var editorToolbar: some View {
@@ -607,10 +651,7 @@ struct EntryView: View {
                 }.disabled(entry.images.isEmpty)
                 if let selectedImage, arrangingImages {
                     Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
-                        entry.images.removeAll { $0.id == selectedImage }
-                        self.selectedImage = nil
-                        if entry.images.isEmpty { arrangingImages = false }
-                        save()
+                        removeImage(selectedImage)
                     }
                 }
             } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
@@ -637,14 +678,15 @@ struct EntryView: View {
                 #endif
                 if let selectedImage, arrangingImages {
                     Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
-                        entry.images.removeAll { $0.id == selectedImage }
-                        self.selectedImage = nil
-                        if entry.images.isEmpty { arrangingImages = false }
-                        save()
+                        removeImage(selectedImage)
                     }
                 }
                 Button("Clear Ink…", systemImage: "eraser", role: .destructive) { confirmErase = true }
                     .disabled(arrangingImages)
+                Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) { confirmClearText = true }
+                    .disabled(entry.bodyText.isEmpty)
+                Divider()
+                Button("Delete Note…", systemImage: "trash", role: .destructive, action: deleteNote)
             } label: { Image(systemName: "ellipsis").frame(width: 32, height: 40) }
             .help("More page actions")
             .accessibilityLabel("More Page Actions")
@@ -709,10 +751,25 @@ struct EntryView: View {
                 showingDetails = false
                 confirmErase = true
             }.disabled(arrangingImages)
+            Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
+                showingDetails = false
+                confirmClearText = true
+            }.disabled(entry.bodyText.isEmpty)
+            Button("Delete Note…", systemImage: "trash", role: .destructive) {
+                showingDetails = false
+                deleteNote()
+            }
         }
         .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
         .presentationCompactAdaptation(.popover)
         .trailPrivacyShield(theme: theme)
+    }
+
+    private func removeImage(_ id: UUID) {
+        entry.images.removeAll { $0.id == id }
+        if selectedImage == id { selectedImage = nil }
+        if entry.images.isEmpty { arrangingImages = false }
+        save()
     }
 
     private var inkSettings: some View {

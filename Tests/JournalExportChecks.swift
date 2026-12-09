@@ -122,6 +122,7 @@ import Security
             precondition(font.familyName == "Helvetica Neue" && font.pointSize == role.size,
                          "Journal presets must use Helvetica Neue at their fixed sizes")
         }
+        try checkImageTextFlow(imageData: imageData, temporary: temporary)
         let chosen = try ChatGPTConnection.parseSuggestion("{\"group_id\":\"\(group.id.uuidString)\",\"name\":\"ignored\",\"reason\":\"Related topic\"}", groups: [group])
         precondition(chosen.groupID == group.id && chosen.name == group.name)
         do {
@@ -142,6 +143,110 @@ import Security
         server.cancel()
         #endif
         print("Passed: image layout, styled strokes, typed text, group storage, migrations, PDF content, AI group validation, signed identity checks and OAuth callback state.")
+    }
+
+    @MainActor static func checkImageTextFlow(imageData: Data, temporary: URL) throws {
+        let text = String(repeating: "Observations follow the river beside the photograph and continue on the next available ruled line. ", count: 60)
+        func photo(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> JournalImage {
+            var image = JournalImage(data: imageData)
+            image.x = x; image.y = y; image.width = width; image.height = height
+            return image
+        }
+        let cases = [
+            [photo(60, 80, 250, 150)],
+            [photo(320, 80, 260, 150)],
+            [photo(225, 80, 160, 150)],
+            [photo(12, 80, 576, 170)],
+            [photo(60, 80, 180, 200), photo(280, 100, 230, 160)],
+            [photo(200, 690, 260, 180)]
+        ]
+        for (index, images) in cases.enumerated() {
+            let layout = RuledTextLayout(text: text, roles: [], images: images)
+            let range = layout.manager.glyphRange(for: layout.container)
+            var beside = false
+            var below = false
+            var above = false
+            var left = false
+            var right = false
+            layout.manager.enumerateLineFragments(forGlyphRange: range) { rect, used, _, glyphs, _ in
+                let baseline = rect.minY + layout.manager.location(forGlyphAt: glyphs.location).y + JournalTypography.topInset
+                let row = (baseline - TrailLayout.firstRuleY) / TrailLayout.lineHeight
+                precondition(abs(row - row.rounded()) < 0.01, "Image wrapping must preserve ruled baselines: case \(index), baseline \(baseline)")
+                for image in images {
+                    let photoRect = CGRect(x: image.x - TrailLayout.textLeading, y: image.y - TrailLayout.textTop,
+                                           width: image.width, height: image.height)
+                    precondition(!used.intersects(photoRect), "Typed text must not overlap photos: case \(index), \(used), \(photoRect)")
+                    if used.minY < photoRect.maxY && used.maxY > photoRect.minY { beside = true }
+                    if used.minY >= photoRect.maxY { below = true }
+                    if used.minY == 0 && used.minX == 0 && rect.width == TrailLayout.textWidth { above = true }
+                    if used.minY >= photoRect.minY && used.maxY <= photoRect.maxY {
+                        if used.maxX <= photoRect.minX { left = true }
+                        if used.minX >= photoRect.maxX { right = true }
+                    }
+                }
+            }
+            if index < 3 { precondition(beside && below, "Text must flow beside and below the image") }
+            if index < 5 { precondition(above, "Text above the image must retain the full paper width: case \(index)") }
+            if index == 0 { precondition(right, "A left photo must leave room to type on the right") }
+            if index == 1 { precondition(left, "A right photo must leave room to type on the left") }
+            precondition(layout.manager.characterRange(forGlyphRange: range, actualGlyphRange: nil).length == (text as NSString).length)
+            var note = Entry()
+            note.title = "Image wrapping \(index + 1)"
+            note.bodyText = String(text.prefix(1100))
+            note.images = images
+            try GoodnotesExport.pdf(entry: note, theme: .fieldJournal)
+                .write(to: temporary.appendingPathComponent("image-text-flow-\(index + 1).pdf"))
+        }
+        let layout = RuledTextLayout(text: text, roles: [], images: cases[0])
+        let wrappedHeight = layout.manager.usedRect(for: layout.container).height
+        layout.updateImages(cases[1])
+        layout.manager.ensureLayout(for: layout.container)
+        layout.manager.enumerateLineFragments(forGlyphRange: layout.manager.glyphRange(for: layout.container)) { rect, _, _, _, _ in
+            if rect.minY == 96 { precondition(rect.minX == 0, "Moving an image must reflow existing text to the available side") }
+        }
+        layout.updateImages([])
+        layout.manager.ensureLayout(for: layout.container)
+        precondition(layout.manager.usedRect(for: layout.container).height < wrappedHeight, "Deleting an image must reclaim its text space")
+
+        var body = ""
+        var styles: [JournalParagraphRole] = []
+        var role = JournalParagraphRole.body
+        let parent = JournalTypingView(text: .init(get: { body }, set: { body = $0 }),
+                                       roles: .init(get: { styles }, set: { styles = $0 }),
+                                       role: .init(get: { role }, set: { role = $0 }), images: cases[0], save: {})
+        let coordinator = JournalTextCoordinator(parent)
+        coordinator.layout = RuledTextLayout(text: "", roles: [], images: cases[0])
+        let view = NSTextView(frame: .zero, textContainer: coordinator.layout!.container)
+        coordinator.placeCaret(on: view, at: CGPoint(x: 400, y: 330))
+        precondition(body.contains("\n"), "Clicking an empty ruled row must create a persistent typing position")
+        let reopened = RuledTextLayout(text: body + "Observation", roles: styles, images: cases[0])
+        let caret = reopened.manager.lineFragmentRect(forGlyphAt: reopened.manager.numberOfGlyphs - 1, effectiveRange: nil)
+        precondition(caret.minY == 320, "Reopening must preserve the clicked row")
+        view.delegate = coordinator
+        let emptyRows = body
+        view.insertText("Observation", replacementRange: NSRange(location: (body as NSString).length, length: 0))
+        precondition(body == emptyRows + "Observation", "Typing must update the persisted text")
+        view.setSelectedRange(NSRange(location: (emptyRows as NSString).length, length: 11))
+        view.deleteBackward(nil)
+        precondition(body == emptyRows, "Selected text must be deletable in the native editor")
+        body = ""; styles = []
+        coordinator.update(parent, view: view)
+        precondition(view.string.isEmpty, "Clearing text must also clear the live native editor")
+        var inkOnly = Entry()
+        inkOnly.desktopInk = [InkStroke(points: [InkPoint(x: 60, y: 1100)])]
+        precondition(inkOnly.paperHeight >= 1100 + TrailLayout.textBottom,
+                     "Clearing text must not crop ink on a longer page")
+
+        let styled = RuledTextLayout(text: "River journal\nAlong the riverbank\n" + String(text.prefix(200)) + "\n" + String(text.prefix(300)),
+                                    roles: [.title, .subtitle, .quote, .body], images: cases[2])
+        styled.manager.enumerateLineFragments(forGlyphRange: styled.manager.glyphRange(for: styled.container)) { rect, used, _, glyphs, _ in
+            let baseline = rect.minY + styled.manager.location(forGlyphAt: glyphs.location).y + TrailLayout.textTop
+            let row = (baseline - TrailLayout.firstRuleY) / TrailLayout.lineHeight
+            precondition(abs(row - row.rounded()) < 0.01, "All paragraph presets must keep ruled baselines around images")
+            let image = cases[2][0]
+            precondition(!used.intersects(CGRect(x: image.x - TrailLayout.textLeading, y: image.y - TrailLayout.textTop,
+                                                 width: image.width, height: image.height)))
+        }
     }
 
     @MainActor static func checkIdentitySignatures() throws {

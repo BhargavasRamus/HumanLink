@@ -75,6 +75,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Text baseline | 26 pt inside each 32 pt line fragment | Text starts at y = 16 pt so its first baseline is y = 42 pt |
 | Text margins | Left 60 pt; right 20 pt; bottom 22 pt | Usable width is 520 pt; wrap without shrinking the font |
 | Placed images | At least 12 pt inside the page edge | Move freely; preserve aspect ratio when resizing |
+| Text around images | 12 pt clear space; usable fragments at least 80 pt wide | Flow through available space on either side, continue below, and keep every baseline on the shared ruling; editing and PDF use the same exclusions |
 | New image size | Fit inside 260 x 300 pt, centered | Resize to at least 60 pt wide where available space permits |
 | Image resize handle | 32 pt circle, offset 10 pt from the lower-right corner | Accent fill, white icon |
 | PDF page margin | 32 pt | Uses the same paper width, text layout and image coordinates as the editor |
@@ -93,6 +94,7 @@ Library search stays local. A failed save exposes a retry action, and a journal 
 - Keep frequent actions in the toolbar. Put metadata and detailed settings in anchored popovers.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
 - Highlight only the active input/tool state. Use the selected ink color on the pen control as a preview.
-- Keep destructive clearing and image removal away from the main writing actions. Clearing ink requires confirmation.
+- Keep destructive clearing and image removal away from the main writing actions. Clearing ink, clearing typed text and deleting a whole note require confirmation. Note deletion is available in Note Details, More Page Actions and the library context/swipe actions. Selected images show a compact trash button while arranging.
+- In Type mode, clicking or tapping an unused ruled row creates empty paragraphs up to that position. Text reflows around image bounds whenever images move, resize or are removed, including in Write mode and PDF export.
 - Show guidance only while arranging images, and show errors only when an action fails. Neither takes permanent space above the page.
 - Changes to fonts must pass the ruled-baseline checks. Changes to page geometry must stay consistent between editing, placement and PDF export.
