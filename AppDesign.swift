@@ -148,3 +148,17 @@ enum TrailLayout {
     static var textWidth: CGFloat { pageWidth - textLeading - textTrailing }
     static var textTop: CGFloat { firstRuleY - textBaseline }
 }
+
+// Shared destructive note action; keep its label and symbol visible in popovers.
+struct DeleteNoteButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            Label("Delete Note…", systemImage: "xmark.circle.fill")
+                .foregroundStyle(TrailPalette.error)
+        }
+        .tint(TrailPalette.error)
+        .accessibilityLabel("Delete Note")
+    }
+}

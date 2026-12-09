@@ -431,6 +431,7 @@ struct EntryView: View {
     @State private var showingDetails = false
     @State private var showingInkSettings = false
     @State private var picker: PhotosPickerItem?
+    @State private var showingPhotos = false
     @State private var importingImages = false
     @State private var imageIssue: String?
     @State private var arrangingImages = false
@@ -516,14 +517,24 @@ struct EntryView: View {
         .onChange(of: entry.question) { _, _ in save() }
         .onChange(of: entry.groupID) { _, _ in save() }
         .onChange(of: writing.style) { _, style in writing.width = style.defaultWidth }
-        .onChange(of: picker) { _, chosen in
-            guard let chosen else { return }
-            Task { @MainActor in
-                defer { if picker == chosen { picker = nil } }
-                do {
-                    guard let data = try await chosen.loadTransferable(type: Data.self), picker == chosen else { return }
-                    addImage(data)
-                } catch { imageIssue = "Image import failed. Please try another image." }
+        // Present from the persistent editor, rather than a transient menu item.
+        .photosPicker(isPresented: $showingPhotos, selection: $picker, matching: .images)
+        .task(id: picker) { @MainActor in
+            guard let chosen = picker else { return }
+            defer { if picker == chosen { picker = nil } }
+            do {
+                let data = try await chosen.loadTransferable(type: Data.self)
+                try Task.checkCancellation()
+                guard picker == chosen else { return }
+                guard let data else {
+                    imageIssue = "This photo could not be loaded. Try another photo or choose an image file."
+                    return
+                }
+                addImage(data)
+            } catch is CancellationError {
+            } catch {
+                guard picker == chosen, !Task.isCancelled else { return }
+                imageIssue = "This photo could not be loaded. If it is in iCloud, check your connection and try again."
             }
         }
         .fileImporter(isPresented: $importingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
@@ -641,7 +652,7 @@ struct EntryView: View {
 
             Menu {
                 Button("Choose Image Files", systemImage: "folder") { importingImages = true }
-                PhotosPicker(selection: $picker, matching: .images) { Label("Choose from Photos", systemImage: "photo") }
+                Button("Choose from Photos", systemImage: "photo") { showingPhotos = true }
                 Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
                 Divider()
                 Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
@@ -686,7 +697,7 @@ struct EntryView: View {
                 Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) { confirmClearText = true }
                     .disabled(entry.bodyText.isEmpty)
                 Divider()
-                Button("Delete Note…", systemImage: "trash", role: .destructive, action: deleteNote)
+                DeleteNoteButton(action: deleteNote)
             } label: { Image(systemName: "ellipsis").frame(width: 32, height: 40) }
             .help("More page actions")
             .accessibilityLabel("More Page Actions")
@@ -755,7 +766,7 @@ struct EntryView: View {
                 showingDetails = false
                 confirmClearText = true
             }.disabled(entry.bodyText.isEmpty)
-            Button("Delete Note…", systemImage: "trash", role: .destructive) {
+            DeleteNoteButton {
                 showingDetails = false
                 deleteNote()
             }

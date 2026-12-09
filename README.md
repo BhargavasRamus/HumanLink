@@ -70,7 +70,7 @@ env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXP
 ## Smoke test
 
 1. Create a new note using + New. Open Note Details to enter a title/question, close it, and draw two strokes; undo the second using the curved-arrow icon.
-2. Choose Image > Choose Image Files to import a photo, or copy an image and choose Image > Paste Image. Add a second image; move and resize them independently, then choose Done and circle a feature with ink.
+2. Choose Image > Choose from Photos and verify the picker opens. Cancel, reopen and select a photo; repeat to add another. Also try Choose Image Files and Paste Image. Move and resize the images independently, then choose Done and circle a feature with ink.
 3. Open another note and return; then quit and launch. Title, question, image positions/sizes and ink should persist.
 4. Choose More Page Actions > Clear Ink (or Note Details > Clear Ink on narrow screens) and confirm images remain intact. Choose Image > Move & Resize Images, select an image and use its trash button; other images should remain. Cancel Clear Typed Text once, then confirm it removes text while retaining images and ink.
 5. Resize the Mac window or rotate a simulator: ink and images should stay aligned.

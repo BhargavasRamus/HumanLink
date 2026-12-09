@@ -94,7 +94,7 @@ Library search stays local. A failed save exposes a retry action, and a journal 
 - Keep frequent actions in the toolbar. Put metadata and detailed settings in anchored popovers.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
 - Highlight only the active input/tool state. Use the selected ink color on the pen control as a preview.
-- Keep destructive clearing and image removal away from the main writing actions. Clearing ink, clearing typed text and deleting a whole note require confirmation. Note deletion is available in Note Details, More Page Actions and the library context/swipe actions. Selected images show a compact trash button while arranging.
+- Keep destructive clearing and image removal away from the main writing actions. Clearing ink, clearing typed text and deleting a whole note require confirmation. Note deletion is available in Note Details, More Page Actions and the library context/swipe actions. Use the destructive red palette color and a filled × circle for the Delete Note action. Selected images show a compact trash button while arranging.
 - In Type mode, clicking or tapping an unused ruled row creates empty paragraphs up to that position. Text reflows around image bounds whenever images move, resize or are removed, including in Write mode and PDF export.
 - Show guidance only while arranging images, and show errors only when an action fails. Neither takes permanent space above the page.
 - Changes to fonts must pass the ruled-baseline checks. Changes to page geometry must stay consistent between editing, placement and PDF export.

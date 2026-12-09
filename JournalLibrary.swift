@@ -129,10 +129,11 @@ struct JournalLibrary: View {
                         }
                         .listRowBackground(selected == entry.id ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear)
                         .contextMenu {
-                            Button("Delete Note…", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
+                            DeleteNoteButton { deleteNote(entry.id) }
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
+                            Button("Delete", systemImage: "xmark.circle.fill", role: .destructive) { deleteNote(entry.id) }
+                                .tint(TrailPalette.error)
                         }
                         .accessibilityAction(named: "Delete Note") { deleteNote(entry.id) }
                     }
@@ -253,7 +254,7 @@ struct JournalHome: View {
                                     .background(theme.paper.opacity(0.8), in: RoundedRectangle(cornerRadius: TrailLayout.panelRadius))
                             }.buttonStyle(.plain)
                                 .contextMenu {
-                                    Button("Delete Note…", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
+                                    DeleteNoteButton { deleteNote(entry.id) }
                                 }
                         }
                     }
