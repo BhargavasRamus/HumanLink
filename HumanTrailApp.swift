@@ -717,10 +717,10 @@ struct EntryView: View {
             } else {
                 Button { showingInkSettings.toggle() } label: {
                     toolbarLabel("\(writing.style.title) · \(Int(writing.width))", icon: writing.style.icon, compact: compact)
-                        .foregroundStyle(writing.color.color)
+                        .foregroundStyle(writing.style == .eraser ? theme.accent : writing.color.color)
                 }
-                .help("Pen style, ink color and thickness")
-                .accessibilityLabel("Ink Settings")
+                .help("Writing tool, eraser, ink color and size")
+                .accessibilityLabel("Writing Tools: \(writing.style.title)")
                 .popover(isPresented: $showingInkSettings, arrowEdge: .top) { inkSettings }
             }
 
@@ -747,8 +747,8 @@ struct EntryView: View {
                 Image(systemName: "arrow.uturn.backward").frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
             }
             .disabled(arrangingImages)
-            .help("Undo last ink stroke")
-            .accessibilityLabel("Undo Stroke")
+            .help("Undo drawing or erasing")
+            .accessibilityLabel("Undo Ink Change")
 
             if !compact {
             Menu {
@@ -858,29 +858,35 @@ struct EntryView: View {
             Text("Writing tools").font(TrailTypography.headline)
             Picker("Tool", selection: $writing.style) {
                 ForEach(WritingStyle.allCases, id: \.self) { style in
-                    Label(style.title, systemImage: style.icon).tag(style)
+                    Label(style.title, systemImage: style.icon).tag(style).help(style.title)
                 }
-            }.pickerStyle(.segmented).labelsHidden()
-            HStack(spacing: 0) {
-                ForEach(WritingColor.allCases, id: \.self) { color in
-                    Button { writing.color = color } label: {
-                        Circle().fill(color.color).frame(width: 25, height: 25)
-                            .padding(4)
-                            .overlay { Circle().strokeBorder(writing.color == color ? theme.accent : .clear, lineWidth: 2) }
-                            .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+            }.pickerStyle(.segmented).labelsHidden().labelStyle(.iconOnly)
+                .accessibilityLabel("Writing tool").accessibilityValue(writing.style.title)
+            if writing.style == .eraser {
+                Text("Stroke eraser · Drag over handwriting to remove whole strokes. Undo restores them.")
+                    .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(WritingColor.allCases, id: \.self) { color in
+                        Button { writing.color = color } label: {
+                            Circle().fill(color.color).frame(width: 25, height: 25)
+                                .padding(4)
+                                .overlay { Circle().strokeBorder(writing.color == color ? theme.accent : .clear, lineWidth: 2) }
+                                .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(color.title) ink")
+                        .accessibilityAddTraits(writing.color == color ? .isSelected : [])
+                        .help(color.title)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(color.title) ink")
-                    .accessibilityAddTraits(writing.color == color ? .isSelected : [])
-                    .help(color.title)
                 }
             }
             HStack {
-                Text("Thickness").font(TrailTypography.subheadline)
+                Text(writing.style == .eraser ? "Size" : "Thickness").font(TrailTypography.subheadline)
                 Slider(value: $writing.width, in: writing.style.widthRange, step: 1) { editing in
                     if !editing { TrailFeedback.changedSelection() }
                 }
-                    .accessibilityLabel("Stroke thickness")
+                    .accessibilityLabel(writing.style == .eraser ? "Eraser size" : "Stroke thickness")
                 Text("\(Int(writing.width)) pt").font(TrailTypography.caption).frame(width: 38)
             }
             #if os(iOS)
@@ -1010,20 +1016,60 @@ struct DesktopLayer: View {
     let erase: Bool
     let save: () -> Void
     @State private var current = InkStroke()
+    @State private var gestureStart: [InkStroke]?
+    @State private var lastPoint: InkPoint?
+    @State private var gestureExpectedIDs: [UUID]?
+    @State private var history = JournalInkHistory()
     var body: some View {
         JournalStrokeDrawing(strokes: strokes + [current])
+        .overlay {
+            if current.appearance.style == .eraser, let lastPoint {
+                Circle().strokeBorder(TrailPalette.secondaryText, lineWidth: TrailLayout.controlBorderWidth)
+                    .frame(width: current.appearance.width, height: current.appearance.width)
+                    .position(x: lastPoint.x, y: lastPoint.y)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged {
-                if current.points.isEmpty { current.appearance = appearance }
-                current.points.append(InkPoint(x: $0.location.x, y: $0.location.y))
+                if gestureStart == nil { gestureStart = strokes; current = InkStroke(appearance: appearance) }
+                if let gestureExpectedIDs, gestureExpectedIDs != strokes.map(\.id) {
+                    gestureStart = strokes
+                    if current.appearance.style == .eraser { lastPoint = nil }
+                }
+                let point = InkPoint(x: $0.location.x, y: $0.location.y)
+                if current.appearance.style == .eraser {
+                    let remaining = JournalStrokeEraser.removing(from: strokes, start: lastPoint ?? point, end: point,
+                                                                 width: current.appearance.width)
+                    if remaining.count != strokes.count { strokes = remaining; save() }
+                } else { current.points.append(point) }
+                lastPoint = point
+                gestureExpectedIDs = strokes.map(\.id)
             }
             .onEnded { _ in
-                guard !current.points.isEmpty else { return }
-                strokes.append(current); current = InkStroke(); save()
+                finishGesture()
             })
-        .onChange(of: undo) { _, _ in if !strokes.isEmpty { strokes.removeLast(); save() } }
-        .onChange(of: erase) { _, _ in strokes = []; save() }
+        .onChange(of: undo) { _, _ in
+            finishGesture()
+            var restored = strokes
+            if history.undo(&restored) { strokes = restored; save() }
+        }
+        .onChange(of: erase) { _, _ in
+            finishGesture()
+            history.record(before: strokes, after: [])
+            strokes = []; save()
+        }
+    }
+
+    private func finishGesture() {
+        guard let before = gestureStart else { return }
+        // Preserve a sync update that arrived during a gesture. Only this editor's
+        // own changes belong in its Undo history.
+        let original = gestureExpectedIDs == strokes.map(\.id) ? before : strokes
+        if !current.points.isEmpty { strokes.append(current); save() }
+        history.record(before: original, after: strokes)
+        current = InkStroke(); gestureStart = nil; lastPoint = nil; gestureExpectedIDs = nil
     }
 }
 #endif

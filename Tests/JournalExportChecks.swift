@@ -94,6 +94,7 @@ import Security
         let beforeObject = try JSONSerialization.jsonObject(with: before) as! NSDictionary
         let afterObject = try JSONSerialization.jsonObject(with: after) as! NSDictionary
         precondition(beforeObject == afterObject, "Export must not mutate the original note")
+        try checkEraserExport(note: note, temporary: temporary)
 
         note.title = "Notes / on: water?"
         precondition(!GoodnotesExport.filename(entry: note, theme: .fieldJournal).contains("/"))
@@ -142,7 +143,29 @@ import Security
         precondition(callbackURL.query?.contains("test-state") == true)
         server.cancel()
         #endif
-        print("Passed: image layout, styled strokes, typed text, group storage, migrations, PDF content, AI group validation, signed identity checks and OAuth callback state.")
+        print("Passed: image layout, styled strokes, stroke eraser PDF output, typed text, group storage, migrations, PDF content, AI group validation, signed identity checks and OAuth callback state.")
+    }
+
+    @MainActor static func checkEraserExport(note: Entry, temporary: URL) throws {
+        var erased = note
+        erased.desktopInk = JournalStrokeEraser.removing(from: note.desktopInk, start: InkPoint(x: 200, y: 290),
+                                                       end: InkPoint(x: 200, y: 310), width: 20)
+        precondition(erased.desktopInk.map(\.id) == [note.desktopInk[0].id, note.desktopInk[2].id])
+        let data = try GoodnotesExport.pdf(entry: erased, theme: .fieldJournal)
+        try data.write(to: temporary.appendingPathComponent("stroke-eraser-sample.pdf"))
+        let actual = PDFDocument(data: data)!
+        precondition(actual.string?.contains(note.title) == true && actual.string?.contains(note.question) == true)
+        var expected = note
+        expected.desktopInk = [note.desktopInk[0], note.desktopInk[2]]
+        func pixels(_ pdf: PDFDocument) -> Data {
+            let image = pdf.page(at: 0)!.thumbnail(of: CGSize(width: 600, height: 1000), for: .mediaBox)
+            let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+            return cg.dataProvider!.data! as Data
+        }
+        let expectedPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: expected, theme: .fieldJournal))!
+        let originalPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: note, theme: .fieldJournal))!
+        precondition(pixels(actual) == pixels(expectedPDF), "PDF must retain exactly the un-erased ink, text, photos and ruling")
+        precondition(pixels(actual) != pixels(originalPDF), "Erased handwriting must visibly disappear in the PDF")
     }
 
     @MainActor static func checkImageTextFlow(imageData: Data, temporary: URL) throws {
