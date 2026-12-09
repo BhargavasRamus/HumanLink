@@ -86,6 +86,32 @@ struct BoardAnnotation: Codable, Identifiable, Equatable {
         return copy
     }
 
+    func erasing(from start: CGPoint, to end: CGPoint, radius: CGFloat) -> [Self] {
+        if kind == .note { return intersectsSweep(from: start, to: end, radius: radius) ? [] : [self] }
+        let samples: [BoardPoint]
+        if kind == .circle {
+            let count = max(64, min(Self.maximumPoints - 1, Int(ceil(.pi * max(bounds.width, bounds.height) / 4))))
+            samples = (0...count).map { index in
+                let angle = CGFloat(index) * 2 * .pi / CGFloat(count)
+                return BoardPoint(CGPoint(x: bounds.midX + cos(angle) * bounds.width / 2,
+                                          y: bounds.midY + sin(angle) * bounds.height / 2))
+            }
+        } else { samples = points }
+        var ink = InkStroke(points: samples.map { InkPoint(x: $0.x, y: $0.y) },
+                            appearance: InkAppearance(style: kind == .highlight ? .highlighter : .pen, color: color, width: width))
+        ink.id = id
+        let fragments = JournalStrokeEraser.removing(from: [ink], start: InkPoint(x: start.x, y: start.y),
+                                                   end: InkPoint(x: end.x, y: end.y), width: Double(radius * 2))
+        if fragments.count == 1, fragments[0].id == id { return [self] }
+        return fragments.map { stroke in
+            var fragment = self
+            fragment.id = stroke.id
+            fragment.points = stroke.points.map { BoardPoint(CGPoint(x: $0.x, y: $0.y)) }
+            if kind == .circle { fragment.kind = .pen }
+            return fragment
+        }
+    }
+
     // Test the entire eraser sweep, including between pointer samples. A circle's
     // empty center is not ink, and journal cards/threads never enter this test.
     func intersectsSweep(from a: CGPoint, to b: CGPoint, radius: CGFloat) -> Bool {
@@ -130,6 +156,30 @@ struct BoardMarkupChange {
     var before: [BoardAnnotation]
     var after: [BoardAnnotation]
     var inverse: Self { Self(before: after, after: before) }
+}
+
+// Preview fragments while dragging, then commit the complete gesture once so
+// Undo and Redo restore exact originals without changing other collections.
+struct BoardEraserGesture {
+    private var originals: [UUID: BoardAnnotation] = [:]
+    private var replacements: [UUID: [BoardAnnotation]] = [:]
+
+    func fragments(for mark: BoardAnnotation) -> [BoardAnnotation] { replacements[mark.id] ?? [mark] }
+
+    mutating func erase(_ marks: [BoardAnnotation], from start: CGPoint, to end: CGPoint, radius: CGFloat) {
+        for mark in marks {
+            let before = fragments(for: mark)
+            let after = before.flatMap { $0.erasing(from: start, to: end, radius: radius) }
+            guard before != after else { continue }
+            if originals[mark.id] == nil { originals[mark.id] = mark }
+            replacements[mark.id] = after
+        }
+    }
+
+    var change: BoardMarkupChange {
+        let before = originals.values.sorted { $0.id.uuidString < $1.id.uuidString }
+        return BoardMarkupChange(before: before, after: before.flatMap { replacements[$0.id] ?? [$0] })
+    }
 }
 
 struct BoardMarkupHistory {

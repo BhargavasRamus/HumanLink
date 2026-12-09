@@ -126,6 +126,26 @@ import CryptoKit
                      "A circle's center must remain empty for erasing")
         precondition(circle.intersectsSweep(from: CGPoint(x: 195, y: 70), to: CGPoint(x: 205, y: 90), radius: 4))
         precondition(note.intersectsSweep(from: CGPoint(x: 400, y: -200), to: CGPoint(x: 1000, y: -200), radius: 4))
+        var eraser = BoardEraserGesture()
+        eraser.erase([ink], from: CGPoint(x: 50, y: -40), to: CGPoint(x: 50, y: 120), radius: 4)
+        let partial = eraser.change
+        precondition(partial.before == [ink] && partial.after.count == 2, "Board erasing must preserve both ends of a crossed stroke")
+        precondition(abs(partial.after[0].points.last!.x - 44.5) < 0.001 && abs(partial.after[1].points.first!.x - 55.5) < 0.001)
+        precondition(partial.after.allSatisfy { $0.isValid && $0.color == ink.color && $0.width == ink.width })
+        precondition(journal.applyBoardMarkup(partial)); history.record(partial)
+        let partialReload = Journal(directory: root, keys: keys)
+        precondition(partialReload.boardAnnotations.count == 4 && !partialReload.boardAnnotations.contains { $0.id == ink.id },
+                     "Board fragments and erased gaps must survive reopening")
+        history.undo(in: journal)
+        precondition(journal.boardAnnotations.contains(ink) && journal.boardAnnotations.contains(note))
+        history.redo(in: journal)
+        precondition(partial.after.allSatisfy { journal.boardAnnotations.contains($0) } && journal.boardAnnotations.contains(note))
+        history.undo(in: journal)
+        let circleParts = circle.erasing(from: CGPoint(x: 195, y: 70), to: CGPoint(x: 205, y: 90), radius: 4)
+        precondition(!circleParts.isEmpty && circleParts.allSatisfy { $0.kind == .pen && $0.isValid },
+                     "Erasing an arc must keep the rest of a circle as editable ink")
+        precondition(circle.erasing(from: CGPoint(x: 100, y: 80), to: CGPoint(x: 105, y: 80), radius: 4) == [circle],
+                     "A circle's empty center must not erase its outline")
         let erase = BoardMarkupChange(before: [ink, circle], after: [])
         precondition(journal.applyBoardMarkup(erase)); history.record(erase)
         history.undo(in: journal)

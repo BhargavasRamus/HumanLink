@@ -37,8 +37,8 @@ struct InkAppearance: Codable, Equatable {
     #if os(iOS)
     var pencilTool: any PKTool {
         if style == .eraser {
-            let range = PKEraserTool.EraserType.vector.validWidthRange
-            return PKEraserTool(.vector, width: min(range.upperBound, max(range.lowerBound, CGFloat(width))))
+            let range = PKEraserTool.EraserType.bitmap.validWidthRange
+            return PKEraserTool(.bitmap, width: min(range.upperBound, max(range.lowerBound, CGFloat(width))))
         }
         let type: PKInkingTool.InkType
         switch style {
@@ -52,32 +52,110 @@ struct InkAppearance: Codable, Equatable {
     #endif
 }
 
-// Hit-test the swept eraser segment in paper coordinates, including the ink's
-// radius. Sparse pointer events must still erase a stroke crossed between them.
+// Subtract the swept eraser from each polyline in paper coordinates. Interpolate
+// cut points so even a stroke containing only two distant samples can be trimmed.
 enum JournalStrokeEraser {
     static func removing(from strokes: [InkStroke], start: InkPoint, end: InkPoint, width: Double) -> [InkStroke] {
         guard width.isFinite, width > 0, [start.x, start.y, end.x, end.y].allSatisfy(\.isFinite) else { return strokes }
-        return strokes.filter { stroke in
-            guard let first = stroke.points.first else { return true }
+        let sweep = Sweep(start: start, end: end)
+        return strokes.flatMap { stroke -> [InkStroke] in
+            guard let first = stroke.points.first, stroke.appearance.width.isFinite,
+                  stroke.appearance.width >= 0,
+                  stroke.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return [stroke] }
+            // Include the ink radius so rounded fragment caps do not leave a mark
+            // inside the erased area. Nothing is painted over the underlying page.
             let radius = (width + stroke.appearance.width) / 2
             if stroke.points.count == 1 {
-                return distanceSquared(first, to: start, end) > radius * radius
+                return distanceSquared(first, to: start, end) > radius * radius ? [stroke] : []
+            }
+            var changed = false
+            var fragments: [[InkPoint]] = []
+            var points: [InkPoint] = []
+            func append(_ point: InkPoint) {
+                if let last = points.last, abs(last.x - point.x) < 1e-8, abs(last.y - point.y) < 1e-8 { return }
+                points.append(point)
+            }
+            func finishFragment() {
+                if !points.isEmpty { fragments.append(points); points = [] }
             }
             for (a, b) in zip(stroke.points, stroke.points.dropFirst()) {
-                let dx = end.x - start.x, dy = end.y - start.y
-                let sx = b.x - a.x, sy = b.y - a.y
-                let cross = dx * sy - dy * sx
-                if cross != 0 {
-                    let ax = a.x - start.x, ay = a.y - start.y
-                    let t = (ax * sy - ay * sx) / cross
-                    let u = (ax * dy - ay * dx) / cross
-                    if (0...1).contains(t), (0...1).contains(u) { return false }
+                guard let cut = sweep.interval(from: a, to: b, radius: radius), cut.upperBound - cut.lowerBound > 1e-8 else {
+                    append(a); append(b)
+                    continue
                 }
-                let distance = min(distanceSquared(a, to: start, end), distanceSquared(b, to: start, end),
-                                   distanceSquared(start, to: a, b), distanceSquared(end, to: a, b))
-                if distance <= radius * radius { return false }
+                changed = true
+                if cut.lowerBound > 0 {
+                    append(a); append(interpolate(a, b, at: cut.lowerBound))
+                }
+                finishFragment()
+                if cut.upperBound < 1 {
+                    append(interpolate(a, b, at: cut.upperBound)); append(b)
+                }
             }
-            return true
+            guard changed else { return [stroke] }
+            finishFragment()
+            // New IDs let Undo replace all fragments with their exact original
+            // stroke, and let the editor detect a trim that keeps the same count.
+            return fragments.map { InkStroke(points: $0, appearance: stroke.appearance) }
+        }
+    }
+
+    private static func interpolate(_ a: InkPoint, _ b: InkPoint, at t: Double) -> InkPoint {
+        InkPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+    }
+
+    private struct Sweep {
+        let start: InkPoint
+        let end: InkPoint
+        let length: Double
+        let axis: InkPoint
+
+        init(start: InkPoint, end: InkPoint) {
+            self.start = start; self.end = end
+            length = hypot(end.x - start.x, end.y - start.y)
+            axis = length > 0 ? InkPoint(x: (end.x - start.x) / length, y: (end.y - start.y) / length) : InkPoint(x: 1, y: 0)
+        }
+
+        func interval(from a: InkPoint, to b: InkPoint, radius: Double) -> ClosedRange<Double>? {
+            // A capsule is a rectangle joined to two circular end caps. Its
+            // intersection with a line segment is a single contiguous interval.
+            var intervals: [ClosedRange<Double>] = []
+            if let cut = circleInterval(from: a, to: b, center: start, radius: radius) { intervals.append(cut) }
+            if length > 0 {
+                if let cut = circleInterval(from: a, to: b, center: end, radius: radius) { intervals.append(cut) }
+                func local(_ p: InkPoint) -> InkPoint {
+                    let x = p.x - start.x, y = p.y - start.y
+                    return InkPoint(x: x * axis.x + y * axis.y, y: y * axis.x - x * axis.y)
+                }
+                let p = local(a), q = local(b)
+                var lower = 0.0, upper = 1.0
+                var intersects = true
+                for (origin, delta, minimum, maximum) in [(p.x, q.x - p.x, 0.0, length), (p.y, q.y - p.y, -radius, radius)] {
+                    if delta == 0 {
+                        if origin < minimum || origin > maximum { intersects = false; break }
+                    } else {
+                        let t1 = (minimum - origin) / delta, t2 = (maximum - origin) / delta
+                        lower = max(lower, min(t1, t2)); upper = min(upper, max(t1, t2))
+                        if lower > upper { intersects = false; break }
+                    }
+                }
+                if intersects { intervals.append(lower...upper) }
+            }
+            guard let lower = intervals.map(\.lowerBound).min(), let upper = intervals.map(\.upperBound).max() else { return nil }
+            return lower...upper
+        }
+
+        private func circleInterval(from a: InkPoint, to b: InkPoint, center: InkPoint, radius: Double) -> ClosedRange<Double>? {
+            let dx = b.x - a.x, dy = b.y - a.y, x = a.x - center.x, y = a.y - center.y
+            let aa = dx * dx + dy * dy
+            let cc = x * x + y * y - radius * radius
+            guard aa > 0 else { return cc <= 0 ? 0...1 : nil }
+            let bb = 2 * (x * dx + y * dy)
+            let discriminant = bb * bb - 4 * aa * cc
+            guard discriminant >= 0 else { return nil }
+            let root = sqrt(discriminant)
+            let lower = max(0, (-bb - root) / (2 * aa)), upper = min(1, (-bb + root) / (2 * aa))
+            return lower <= upper ? lower...upper : nil
         }
     }
 

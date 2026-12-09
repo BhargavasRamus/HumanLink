@@ -8,13 +8,13 @@ elif [ "$#" -gt 0 ]; then
     exit 2
 fi
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-BUILD_ROOT="$PROJECT_ROOT/tmp/local-build"
+BUILD_ROOT="${HUMANTRAIL_LOCAL_BUILD_ROOT:-${TMPDIR:-/private/tmp}/HumanTrailLocal-build}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mkdir -p "$BUILD_ROOT"
 echo "Building HumanTrail Local…"
 if ! xcodebuild -project "$PROJECT_ROOT/HumanTrail.xcodeproj" -scheme HumanTrail -configuration Debug \
     -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$BUILD_ROOT" \
-    CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=private.humantrail.local PRODUCT_NAME=HumanTrailLocal \
+    CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO PRODUCT_BUNDLE_IDENTIFIER=private.humantrail.local PRODUCT_NAME=HumanTrailLocal \
     INFOPLIST_KEY_CFBundleDisplayName='HumanTrail Local' INFOPLIST_KEY_HumanTrailICloudEnabled=NO \
     SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG LOCAL_DEVELOPMENT' \
     build > "$BUILD_ROOT/build.log" 2>&1; then

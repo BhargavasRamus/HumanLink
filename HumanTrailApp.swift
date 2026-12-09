@@ -1024,7 +1024,7 @@ struct EntryView: View {
             }.pickerStyle(.segmented).labelsHidden().labelStyle(.iconOnly)
                 .accessibilityLabel("Writing tool").accessibilityValue(writing.style.title)
             if writing.style == .eraser {
-                Text("Stroke eraser · Drag over handwriting to remove whole strokes. Undo restores them.")
+                Text("Drag over the part of the ink you want to erase. The rest of the stroke stays. Undo restores your last erasing gesture.")
                     .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
             } else {
                 HStack(spacing: 0) {
@@ -1236,7 +1236,7 @@ struct DesktopLayer: View {
                 if current.appearance.style == .eraser {
                     let remaining = JournalStrokeEraser.removing(from: strokes, start: lastPoint ?? point, end: point,
                                                                  width: current.appearance.width)
-                    if remaining.count != strokes.count { strokes = remaining; save() }
+                    if remaining.map(\.id) != strokes.map(\.id) { strokes = remaining; save() }
                 } else { current.points.append(point) }
                 lastPoint = point
                 gestureExpectedIDs = strokes.map(\.id)

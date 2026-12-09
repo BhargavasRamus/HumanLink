@@ -32,7 +32,7 @@ struct EvidenceCanvas: View {
     @State private var activeMark: BoardAnnotation?
     @State private var drawingViewport: BoardViewport?
     @State private var lastEraserPoint: CGPoint?
-    @State private var erasedIDs: Set<UUID> = []
+    @State private var eraserGesture = BoardEraserGesture()
     @State private var cancelledMarkupGesture = false
     @State private var noteDraft: BoardNoteDraft?
     @State private var movingNote: BoardAnnotation?
@@ -51,7 +51,7 @@ struct EvidenceCanvas: View {
     private var scale: CGFloat { clampedZoom(zoom * magnification) }
     private var marking: Bool { markupExpanded && markupTool != .move }
     private var annotations: [BoardAnnotation] {
-        journal.boardAnnotations.filter { $0.collectionID == collectionID && !erasedIDs.contains($0.id) }.map {
+        journal.boardAnnotations.filter { $0.collectionID == collectionID }.flatMap { eraserGesture.fragments(for: $0) }.map {
             if let moved = movingNote, moved.id == $0.id { return moved }
             return $0
         }
@@ -234,7 +234,7 @@ struct EvidenceCanvas: View {
             }
     }
     private func cancelMarkupGesture(retainViewport: Bool = false) {
-        activeMark = nil; erasedIDs = []; lastEraserPoint = nil
+        activeMark = nil; eraserGesture = BoardEraserGesture(); lastEraserPoint = nil
         if !retainViewport { drawingViewport = nil }
         cancelledMarkupGesture = true
     }
@@ -249,9 +249,8 @@ struct EvidenceCanvas: View {
                 let point = frozen.world(value.location)
                 if markupTool == .eraser {
                     let start = lastEraserPoint ?? frozen.world(value.startLocation)
-                    for mark in annotations where mark.intersectsSweep(from: start, to: point, radius: 14 / frozen.scale) {
-                        erasedIDs.insert(mark.id)
-                    }
+                    eraserGesture.erase(journal.boardAnnotations.filter { $0.collectionID == collectionID },
+                                        from: start, to: point, radius: 14 / frozen.scale)
                     lastEraserPoint = point
                 } else {
                     if activeMark == nil {
@@ -271,11 +270,11 @@ struct EvidenceCanvas: View {
                     activeMark = mark
                 }
             }.onEnded { _ in
-                defer { activeMark = nil; drawingViewport = nil; erasedIDs = []; lastEraserPoint = nil; cancelledMarkupGesture = false }
+                defer { activeMark = nil; drawingViewport = nil; eraserGesture = BoardEraserGesture(); lastEraserPoint = nil; cancelledMarkupGesture = false }
                 guard !cancelledMarkupGesture else { return }
                 if markupTool == .eraser {
-                    let removed = journal.boardAnnotations.filter { erasedIDs.contains($0.id) }
-                    if !removed.isEmpty { commitMarkup(BoardMarkupChange(before: removed, after: [])) }
+                    let change = eraserGesture.change
+                    if !change.before.isEmpty { commitMarkup(change) }
                 } else if let mark = activeMark, mark.isValid,
                           mark.kind != .circle || (mark.bounds.width * viewport.scale > 5 && mark.bounds.height * viewport.scale > 5) {
                     commitMarkup(BoardMarkupChange(before: [], after: [mark]))

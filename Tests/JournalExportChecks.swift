@@ -150,13 +150,17 @@ import Security
         var erased = note
         erased.desktopInk = JournalStrokeEraser.removing(from: note.desktopInk, start: InkPoint(x: 200, y: 290),
                                                        end: InkPoint(x: 200, y: 310), width: 20)
-        precondition(erased.desktopInk.map(\.id) == [note.desktopInk[0].id, note.desktopInk[2].id])
+        precondition(erased.desktopInk.count == 4)
+        precondition(erased.desktopInk.first?.id == note.desktopInk[0].id && erased.desktopInk.last?.id == note.desktopInk[2].id)
         let data = try GoodnotesExport.pdf(entry: erased, theme: .fieldJournal)
         try data.write(to: temporary.appendingPathComponent("stroke-eraser-sample.pdf"))
         let actual = PDFDocument(data: data)!
         precondition(actual.string?.contains(note.title) == true && actual.string?.contains(note.question) == true)
         var expected = note
-        expected.desktopInk = [note.desktopInk[0], note.desktopInk[2]]
+        expected.desktopInk = [note.desktopInk[0],
+            InkStroke(points: [InkPoint(x: 70, y: 300), InkPoint(x: 189, y: 300)], appearance: note.desktopInk[1].appearance),
+            InkStroke(points: [InkPoint(x: 211, y: 300), InkPoint(x: 330, y: 300)], appearance: note.desktopInk[1].appearance),
+            note.desktopInk[2]]
         func pixels(_ pdf: PDFDocument) -> Data {
             let image = pdf.page(at: 0)!.thumbnail(of: CGSize(width: 600, height: 1000), for: .mediaBox)
             let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
@@ -164,7 +168,7 @@ import Security
         }
         let expectedPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: expected, theme: .fieldJournal))!
         let originalPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: note, theme: .fieldJournal))!
-        precondition(pixels(actual) == pixels(expectedPDF), "PDF must retain exactly the un-erased ink, text, photos and ruling")
+        precondition(pixels(actual) == pixels(expectedPDF), "PDF must retain both ends of partially erased strokes, text, photos and ruling")
         precondition(pixels(actual) != pixels(originalPDF), "Erased handwriting must visibly disappear in the PDF")
     }
 
