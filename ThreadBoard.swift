@@ -7,6 +7,7 @@ struct ThreadBoard: View {
     let theme: TrailTheme
     let openEntry: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var focusedID: UUID?
     @State private var creatingThread = false
     @State private var editingThread: JournalThread?
@@ -46,7 +47,7 @@ struct ThreadBoard: View {
                 Divider()
                 GeometryReader { proxy in
                     if let entry = focusedEntry, !visibleThreads.isEmpty {
-                        if proxy.size.width >= 800 {
+                        if proxy.size.width >= 800 && !dynamicTypeSize.isAccessibilitySize {
                             wideBoard(entry: entry, size: proxy.size)
                         } else {
                             compactBoard(entry: entry)
@@ -59,15 +60,20 @@ struct ThreadBoard: View {
                     HStack {
                         Text(message).font(TrailTypography.footnote)
                         Spacer(minLength: 4)
-                        Button("Dismiss", systemImage: "xmark") { self.message = nil }
-                            .labelStyle(.iconOnly).disabled(journal.issue != nil)
+                        if journal.issue != nil {
+                            Button("Retry Save") { journal.save() }.buttonStyle(.bordered)
+                        } else {
+                            Button { self.message = nil } label: {
+                                Image(systemName: "xmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                            }.buttonStyle(.plain).accessibilityLabel("Dismiss message")
+                        }
                     }.padding(12).background(.regularMaterial)
                 }
             }
             .background { TrailSurface(theme: theme).ignoresSafeArea() }
             .foregroundStyle(TrailTheme.ink)
             .navigationTitle("Red Threads")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
             .sheet(isPresented: $creatingThread) {
                 ThreadComposer(journal: journal, theme: theme, initialSourceID: focusedID) { sourceID in
                     focusedID = sourceID
@@ -83,7 +89,7 @@ struct ThreadBoard: View {
             }
             .onChange(of: focusedID) { _, _ in message = nil }
         }
-        .font(TrailTypography.body).tint(theme.accent)
+        .font(TrailTypography.body).tint(theme.accent).trailPrivacyShield(theme: theme)
     }
 
     private var controls: some View {
@@ -95,13 +101,18 @@ struct ThreadBoard: View {
             HStack(spacing: 12) {
                 Button("New Thread", systemImage: "plus") { creatingThread = true }
                     .buttonStyle(.borderedProminent).disabled(journal.entries.count < 2)
+                #if os(macOS)
                 Button(findingConnections ? "Finding…" : "Find AI Connections", systemImage: "sparkles") {
                     if chatGPT.ready { requestID = UUID() } else { showingChatGPT = true }
                 }
                 .buttonStyle(.bordered)
+                .help(focusedID.map(journal.isCloudOnly) == true ? "Open this note to download it before finding connections."
+                      : (candidates.isEmpty ? "Add an unlinked note with some text to find more connections." : "Suggest connections for your review."))
                 .disabled(chatGPT.busy || findingConnections || focusedEntry == nil ||
                           focusedID.map(journal.isCloudOnly) == true || candidates.isEmpty)
                 if findingConnections { ProgressView().controlSize(.small) }
+                if findingConnections { Button("Cancel") { requestID = nil } }
+                #endif
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) {
@@ -146,7 +157,7 @@ struct ThreadBoard: View {
         let cardWidth = TrailLayout.threadCardWidth
         let width = max(size.width, cardWidth * 2 + TrailLayout.threadSpan + padding * 2)
         let height = max(size.height, CGFloat(visibleThreads.count) * TrailLayout.threadRowHeight + padding * 2)
-        let start = CGPoint(x: padding + cardWidth, y: height / 2)
+        let start = CGPoint(x: padding + cardWidth, y: min(height, size.height) / 2)
         let endX = width - padding - cardWidth
         let elbowX = start.x + 100
         return ScrollView([.horizontal, .vertical]) {
@@ -237,7 +248,9 @@ struct ThreadBoard: View {
             Label(thread.status.label, systemImage: thread.status.icon).font(TrailTypography.caption).lineLimit(2)
             HStack {
                 if thread.status.isSuggested {
-                    Button("Approve", systemImage: "checkmark") { journal.approveThread(thread.id) }
+                    Button { journal.approveThread(thread.id) } label: {
+                        Label("Approve", systemImage: "checkmark").frame(minHeight: TrailLayout.touchTarget)
+                    }
                         .buttonStyle(.borderedProminent).tint(TrailPalette.confirmedThread)
                         .accessibilityLabel("Approve connection to \(entry.threadTitle)")
                 }
@@ -348,7 +361,7 @@ private struct ThreadComposer: View {
                     }
                 }
                 Section("What links these notes?") {
-                    TextField("One short sentence about the connection", text: $explanation)
+                    TextField("One short sentence about the connection", text: $explanation, axis: .vertical).lineLimit(2...4)
                     Text("\(normalized.count) / \(JournalThread.maximumExplanationLength) characters · One line on the thread")
                         .font(TrailTypography.caption)
                         .foregroundStyle(normalized.count > JournalThread.maximumExplanationLength ? TrailPalette.error : TrailTheme.mutedInk)
@@ -384,10 +397,7 @@ private struct ThreadComposer: View {
                 if targetID == source { targetID = journal.entries.first { $0.id != source }?.id }
             }
         }
-        .font(TrailTypography.body).tint(theme.accent)
-        #if os(macOS)
-        .frame(minWidth: 440, minHeight: 340)
-        #endif
+        .tint(theme.accent).trailDialog(width: 480, height: 380)
     }
 }
 
@@ -396,33 +406,36 @@ private struct ThreadEditor: View {
     let thread: JournalThread
     @Environment(\.dismiss) private var dismiss
     @State private var explanation: String
+    @State private var issue: String?
     init(journal: Journal, thread: JournalThread) {
         self.journal = journal
         self.thread = thread
         _explanation = State(initialValue: thread.explanation)
     }
     private var normalized: String { JournalThread.oneLine(explanation) }
+    private var status: JournalThreadStatus { journal.threads.first { $0.id == thread.id }?.status ?? thread.status }
     var body: some View {
         NavigationStack {
             Form {
                 Section("Thread explanation") {
-                    Label(thread.status.label, systemImage: thread.status.icon)
-                    TextField("What links these notes?", text: $explanation)
+                    Label(status.label, systemImage: status.icon)
+                    TextField("What links these notes?", text: $explanation, axis: .vertical).lineLimit(2...4)
                     Text("\(normalized.count) / \(JournalThread.maximumExplanationLength) characters · One line on the thread")
                         .font(TrailTypography.caption)
                         .foregroundStyle(normalized.count > JournalThread.maximumExplanationLength ? TrailPalette.error : TrailTheme.mutedInk)
+                    if let issue { Text(issue).font(TrailTypography.footnote).foregroundStyle(TrailPalette.error) }
                 }
             }.formStyle(.grouped).navigationTitle("Edit Thread")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { if journal.editThread(thread.id, explanation: normalized) { dismiss() } }
+                        Button("Save") {
+                            if journal.editThread(thread.id, explanation: normalized) { dismiss() }
+                            else { issue = "This connection is no longer available. Close the editor and review the board." }
+                        }
                             .disabled(normalized.isEmpty || normalized.count > JournalThread.maximumExplanationLength)
                     }
                 }
-        }.font(TrailTypography.body)
-        #if os(macOS)
-        .frame(minWidth: 440, minHeight: 260)
-        #endif
+        }.trailDialog(width: 480, height: 300)
     }
 }

@@ -44,11 +44,11 @@ enum TrailTypography {
 
     #if os(iOS)
     static func native(_ size: CGFloat, face: TrailFontFace = .regular) -> UIFont {
-        UIFont(name: face.rawValue, size: size) ?? UIFont(name: TrailFontFace.regular.rawValue, size: size)!
+        UIFont(name: face.rawValue, size: size) ?? UIFont(name: TrailFontFace.regular.rawValue, size: size) ?? .systemFont(ofSize: size)
     }
     #else
     static func native(_ size: CGFloat, face: TrailFontFace = .regular) -> NSFont {
-        NSFont(name: face.rawValue, size: size) ?? NSFont(name: TrailFontFace.regular.rawValue, size: size)!
+        NSFont(name: face.rawValue, size: size) ?? NSFont(name: TrailFontFace.regular.rawValue, size: size) ?? .systemFont(ofSize: size)
     }
     #endif
 }

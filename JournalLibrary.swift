@@ -72,7 +72,7 @@ struct JournalLibrary: View {
                         .accessibilityLabel("Search note titles, questions, text and groups")
                     if !search.isEmpty {
                         Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill").frame(width: 28, height: TrailLayout.touchTarget)
+                            Image(systemName: "xmark.circle.fill").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
                         }.buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
                 }
@@ -94,6 +94,14 @@ struct JournalLibrary: View {
                 }
                 .buttonStyle(.plain).disabled(!journal.isReady)
                 .accessibilityLabel("Red Threads. \(suggestedCount) AI suggestions to review")
+                if !journal.isReady {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Your journal is protected", systemImage: "lock.doc").font(TrailTypography.subheadline)
+                        Text(journal.issue ?? "Unlock your device, then try opening it again.")
+                            .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk).lineLimit(4)
+                        Button("Try Again", systemImage: "arrow.clockwise") { journal.retryOpening() }.buttonStyle(.bordered)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }.padding(TrailLayout.panelPadding)
 
             List(selection: $selected) {
@@ -132,12 +140,17 @@ struct JournalLibrary: View {
                     HStack { FolioLabel(title: "FIELD NOTES", color: theme.accent); Spacer(); Text("\(entries.count)").font(TrailTypography.caption) }
                 }
             }
-            .listStyle(.sidebar).scrollContentBackground(.hidden)
+            .listStyle(.sidebar).scrollContentBackground(.hidden).disabled(!journal.isReady)
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 JournalSaveStatus(journal: journal)
+                if AppRuntime.isLocalTesting {
+                    Text("Local test build · iCloud off").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                }
                 HStack {
-                    Button("ChatGPT", systemImage: "sparkles", action: showChatGPT)
+                    Button(action: showChatGPT) {
+                        Label("ChatGPT", systemImage: "sparkles").frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
+                    }
                     Spacer()
                     Button(action: showStorage) {
                         Image(systemName: "lock.icloud").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
@@ -157,7 +170,7 @@ struct JournalLibrary: View {
                 Text("\(count)").font(TrailTypography.caption).monospacedDigit()
             }
             .foregroundStyle(scope == value ? theme.accent : TrailTheme.ink)
-            .frame(minHeight: 30).contentShape(Rectangle())
+            .frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(scope == value ? .isSelected : [])
     }
 }
@@ -209,13 +222,9 @@ struct JournalHome: View {
                     Text(scope.title(groups: groups)).font(TrailTypography.hero)
                     Text("Keep your observations. Follow your questions. Connect what you discover.")
                         .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 12) {
-                        Button(notes.isEmpty ? "Start Writing" : "New Field Note", systemImage: "plus", action: newNote)
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                        if entries.count > 1 {
-                            Button("Explore Threads", systemImage: "point.3.connected.trianglepath.dotted", action: showThreads)
-                                .buttonStyle(.bordered).controlSize(.large)
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { homeButtons }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 12) { homeButtons }
                     }
                 }
                 if !notes.isEmpty {
@@ -251,6 +260,14 @@ struct JournalHome: View {
             .padding(32).frame(maxWidth: TrailLayout.contentMaxWidth, alignment: .leading).frame(maxWidth: .infinity)
         }
         .foregroundStyle(TrailTheme.ink).background { TrailSurface(theme: theme).ignoresSafeArea() }
+    }
+    @ViewBuilder private var homeButtons: some View {
+        Button(notes.isEmpty ? "Start Writing" : "New Field Note", systemImage: "plus", action: newNote)
+            .buttonStyle(.borderedProminent).controlSize(.large)
+        if entries.count > 1 {
+            Button("Explore Threads", systemImage: "point.3.connected.trianglepath.dotted", action: showThreads)
+                .buttonStyle(.bordered).controlSize(.large)
+        }
     }
 }
 
@@ -288,11 +305,33 @@ struct JournalRecovery: View {
 
 extension View {
     func trailDialog(width: CGFloat = TrailLayout.dialogWidth, height: CGFloat = TrailLayout.dialogHeight) -> some View {
-        self.font(TrailTypography.body).preferredColorScheme(.light)
+        self.font(TrailTypography.body).foregroundStyle(TrailTheme.ink).preferredColorScheme(.light)
+            .modifier(TrailPrivacyShield(theme: .fieldJournal))
         #if os(macOS)
             .frame(minWidth: width, idealWidth: width, minHeight: height)
         #else
             .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    func trailPrivacyShield(theme: TrailTheme) -> some View { modifier(TrailPrivacyShield(theme: theme)) }
+}
+
+private struct TrailPrivacyShield: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    let theme: TrailTheme
+    func body(content: Content) -> some View {
+        content
+        #if os(iOS)
+            .overlay {
+                if phase != .active {
+                    ZStack {
+                        theme.paper.ignoresSafeArea()
+                        Label("The Human Trail", systemImage: "lock.fill")
+                            .font(TrailTypography.fieldTitle).foregroundStyle(theme.accent)
+                    }
+                }
+            }
         #endif
     }
 }

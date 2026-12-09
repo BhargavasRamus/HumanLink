@@ -21,10 +21,16 @@ extension FocusedValues {
 
 struct TrailCommands: Commands {
     @FocusedValue(\.journalActions) private var actions
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Field Note") { actions?.newNote() }.keyboardShortcut("n", modifiers: .command)
                 .disabled(actions == nil)
+            #if os(macOS)
+            Button("New Window") { openWindow(id: "journal") }.keyboardShortcut("n", modifiers: [.command, .shift])
+            #endif
         }
         CommandMenu("Journal") {
             Button("Red Threads") { actions?.showThreads() }.keyboardShortcut("l", modifiers: [.command, .shift])

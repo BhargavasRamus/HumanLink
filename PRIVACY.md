@@ -1,0 +1,31 @@
+# HumanTrail privacy information
+
+HumanTrail is a private field journal. Writing and local search work without an account. The app contains no advertising, analytics SDK or public sharing service.
+
+## Your journal
+
+Titles, questions, typed text, images, handwriting, groups and thread explanations are stored in an encrypted journal on your device. Its encryption key is kept in the device's protected Keychain. Local search reads the journal on your device.
+
+Local journal files are excluded from device backups. With iCloud sync off, the device holds the only journal copy. PDF exports are readable files in the location you choose. HumanTrail cannot recover a journal if its encryption keys are lost.
+
+## Optional iCloud sync
+
+Sync is off on first use. Enabling it uploads encrypted notes, groups and thread connections to your private CloudKit database. Content is encrypted before upload, and the sync keys travel through iCloud Passwords & Keychain. The app does not operate a separate journal server or hold a recovery key.
+
+Apple operates the iCloud service and can see service metadata, including record sizes and sync times. Use the same Apple Account and enable iCloud Passwords & Keychain on each device. Pausing sync stops future synchronization and keeps existing iCloud copies. Use your device's iCloud storage controls to manage those copies.
+
+## Optional ChatGPT features
+
+On Mac, you can connect an eligible ChatGPT account and explicitly request grouping or thread suggestions. Automatic grouping is a separate setting and runs only when enabled.
+
+Grouping sends the current note's title, question, typed text and group names to OpenAI. Thread suggestions send the selected note and up to 40 locally available, unlinked notes' titles, questions and typed text. Images and handwriting are not included in these requests. Requests use `store: false`; processing is subject to the terms and data-handling settings of the connected OpenAI service and account.
+
+The connection stores the account label, identifiers and authorization credentials in a device-only Keychain item. Existing file-based credentials are removed after their Keychain replacement is verified. Sign Out clears locally stored authorization tokens and attempts to revoke the remote session. If remote revocation cannot be confirmed, the app explains how to disconnect it in ChatGPT settings.
+
+You can keep using the journal without ChatGPT, disable automatic grouping, dismiss AI suggestions, or sign out. Manual and approved connections remain separate from pending suggestions.
+
+## Exports and support
+
+An exported PDF contains the selected journal content. Anyone who can access that file can read it. Choose its destination and sharing permissions accordingly.
+
+Use the support contact provided with your app distribution for questions about HumanTrail. Apple and OpenAI provide their own account controls for their respective services.

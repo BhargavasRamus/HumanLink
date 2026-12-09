@@ -36,8 +36,6 @@ UI accessibility scaling does not change a journal's paper coordinates or stored
 | Secondary text | `#5C422E` |
 | Error / destructive status | `#B8261F` |
 | Success | `#296E45` |
-| Confirmed red-thread link | `#C71F29` |
-| AI-suggested thread link | `#F5B814` |
 | Manual / approved thread | `#C71F29` · solid line and confirmation label |
 | AI suggested thread | `#F5B814` · dashed line and “Needs approval” label |
 | Text on a filled accent control | White |
@@ -81,10 +79,16 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Image resize handle | 32 pt circle, offset 10 pt from the lower-right corner | Accent fill, white icon |
 | PDF page margin | 32 pt | Uses the same paper width, text layout and image coordinates as the editor |
 | Thread board cards | 224 x 176 pt | 560 pt connection span, 200 pt row spacing, 32 pt board padding |
+| Library sidebar | 240–360 pt, ideal 280 pt | Search, collections, note previews and save status remain outside the writing canvas |
+| Home content | Maximum 560 pt width | Actions stack when horizontal space is limited |
+| Panels | 12 pt corner radius, 16 pt padding | Used for library search and home note cards |
+| Standard dialogs | 500 pt width, minimum 520 pt height on Mac | Native grouped forms; mobile dialogs adapt to the available width |
 
 ## Interaction rules
 
-The Red Threads board uses 224 × 176 pt note cards, 200 pt connection rows, a 560 pt thread span and 32 pt board padding (`TrailLayout.thread*`). Every connection carries one line explaining the relationship. Explanations use caption typography and open an editor on selection. On narrow screens, connections stack vertically. Only explicit approval or manual creation makes a thread red; editing a suggested explanation leaves it pending. Status text and dashed/solid line styles accompany the colors.
+The Red Threads board uses 224 × 176 pt note cards, 200 pt connection rows, a 560 pt thread span and 32 pt board padding (`TrailLayout.thread*`). Every connection carries one line explaining the relationship. Explanations use caption typography and open an editor on selection. On narrow screens or with accessibility text sizes, connections stack vertically. Only explicit approval or manual creation makes a thread red; editing a suggested explanation leaves it pending. Status text and dashed/solid line styles accompany the colors.
+
+Library search stays local. A failed save exposes a retry action, and a journal that could not be opened exposes a recovery action in both the library and detail pane. On iPhone/iPad, the inactive-scene privacy cover applies to the journal, thread board, dialogs and note details. AI grouping pauses while the scene is inactive.
 
 - Keep frequent actions in the toolbar. Put metadata and detailed settings in anchored popovers.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.

@@ -13,10 +13,10 @@ import AppKit
 @main
 #endif
 struct HumanTrailApp: App {
-    @StateObject private var journal = Journal()
-    @StateObject private var chatGPT = ChatGPTConnection()
+    @StateObject private var journal = AppRuntime.makeJournal()
+    @StateObject private var chatGPT = AppRuntime.makeChatGPT()
     var body: some Scene {
-        WindowGroup { JournalView(journal: journal, chatGPT: chatGPT).font(TrailTypography.body) }
+        WindowGroup(id: "journal") { JournalView(journal: journal, chatGPT: chatGPT).font(TrailTypography.body) }
             #if os(macOS)
             .defaultSize(width: 1100, height: 800)
             #endif
@@ -173,7 +173,7 @@ struct JournalView: View {
         journal.entries.first { $0.id == selected && !journal.isCloudOnly($0.id) }
     }
     private var groupingKey: String {
-        guard autoGrouping, let entry = selectedEntry, entry.groupID == nil else { return "" }
+        guard autoGrouping, scenePhase == .active, let entry = selectedEntry, entry.groupID == nil else { return "" }
         return "\(entry.id)|\(entry.title)|\(entry.question)|\(entry.bodyText)"
     }
 
@@ -225,6 +225,7 @@ struct JournalView: View {
         .task(id: selected) { if let selected { await journal.openEntry(selected) } }
         .task(id: scenePhase) {
             guard scenePhase == .active else { journal.save(); return }
+            if !journal.isReady { journal.retryOpening() }
             while !Task.isCancelled {
                 await journal.sync()
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -233,6 +234,12 @@ struct JournalView: View {
         .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
             journal.accountChanged()
         }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            if !journal.isReady { journal.retryOpening() }
+            journal.flushPendingChanges()
+        }
+        #endif
         .preferredColorScheme(.light).tint(theme.accent)
         #if os(iOS)
         .overlay {
@@ -675,8 +682,9 @@ struct EntryView: View {
             HStack {
                 Text("Note details").font(TrailTypography.headline)
                 Spacer()
-                Button("Done", systemImage: "checkmark") { showingDetails = false }
-                    .labelStyle(.iconOnly).help("Close note details")
+                Button { showingDetails = false } label: {
+                    Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Close note details").accessibilityLabel("Close note details")
             }
             TextField("Title", text: $entry.title).textFieldStyle(.roundedBorder)
                 .font(TrailTypography.fieldTitle)
@@ -689,11 +697,13 @@ struct EntryView: View {
                 Text("Ungrouped").tag(Optional<UUID>.none)
                 ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
             }.pickerStyle(.menu)
+            #if os(macOS)
             Button(grouping ? "Grouping…" : "Suggest a Group", systemImage: "sparkles") {
                 showingDetails = false
                 organize()
             }
             .disabled(grouping || (entry.title + entry.question + entry.bodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            #endif
             Divider()
             Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
                 showingDetails = false
@@ -702,6 +712,7 @@ struct EntryView: View {
         }
         .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
         .presentationCompactAdaptation(.popover)
+        .trailPrivacyShield(theme: theme)
     }
 
     private var inkSettings: some View {
@@ -712,12 +723,13 @@ struct EntryView: View {
                     Label(style.title, systemImage: style.icon).tag(style)
                 }
             }.pickerStyle(.segmented).labelsHidden()
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 ForEach(WritingColor.allCases, id: \.self) { color in
                     Button { writing.color = color } label: {
                         Circle().fill(color.color).frame(width: 25, height: 25)
                             .padding(4)
                             .overlay { Circle().strokeBorder(writing.color == color ? theme.accent : .clear, lineWidth: 2) }
+                            .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(color.title) ink")
@@ -741,6 +753,7 @@ struct EntryView: View {
         }
         .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
         .presentationCompactAdaptation(.popover)
+        .trailPrivacyShield(theme: theme)
     }
 
     private func addImage(_ data: Data) {

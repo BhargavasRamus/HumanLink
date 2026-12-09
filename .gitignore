@@ -1,4 +1,7 @@
 .DS_Store
+
+# Generated preview screenshots; source assets and PDF templates are tracked.
+output/production/
 tmp/
 **/xcuserdata/
 *.xcuserstate

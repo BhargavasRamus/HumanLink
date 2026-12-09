@@ -59,13 +59,16 @@ private struct ChatGPTStore: Codable {
     private var callback: ChatGPTCallbackServer?
     #endif
     private let session: URLSession
-    private var storageURL: URL? {
+    private let credentials: any ConnectionCredentialStore
+    private let storageURL: URL?
+    private var credentialsLoaded = false
+    nonisolated static var defaultLegacyURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("HumanTrail/ChatGPT", isDirectory: true).appendingPathComponent("connection.json")
     }
     private var registration: ChatGPTRegistration? { store.registrations.first { $0.clientID == activeID } }
     var ready: Bool {
-        registration?.tokens?.scopes.contains("chatgpt.tokens.use.direct") == true
+        credentialsLoaded && registration?.tokens?.scopes.contains("chatgpt.tokens.use.direct") == true
     }
     var accountLabel: String { accounts.first { $0.id == activeID }?.label ?? "Not connected" }
 
@@ -74,13 +77,37 @@ private struct ChatGPTStore: Codable {
         var errorDescription: String? { if case .problem(let message) = self { return message }; return nil }
     }
 
-    init() {
+    init(credentials: any ConnectionCredentialStore = ConnectionKeychain(), legacyURL: URL? = ChatGPTConnection.defaultLegacyURL) {
+        self.credentials = credentials
+        storageURL = legacyURL
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 90
         session = URLSession(configuration: config)
-        if let storageURL, FileManager.default.fileExists(atPath: storageURL.path) {
-            do { store = try JSONDecoder().decode(ChatGPTStore.self, from: Data(contentsOf: storageURL)) }
-            catch { issue = "The saved ChatGPT connection could not be read. Reconnect to continue." }
+        reloadCredentials()
+    }
+
+    func reloadCredentials() {
+        guard !busy else { return }
+        do {
+            if let data = try credentials.read() {
+                store = try JSONDecoder().decode(ChatGPTStore.self, from: data)
+            } else if let storageURL, FileManager.default.fileExists(atPath: storageURL.path) {
+                let data = try Data(contentsOf: storageURL)
+                let migrated = try JSONDecoder().decode(ChatGPTStore.self, from: data)
+                try credentials.write(data)
+                guard try credentials.read() == data else { throw ConnectionError.problem("The secure connection could not be verified. Your previous connection was kept.") }
+                store = migrated
+            } else {
+                store = ChatGPTStore()
+            }
+            if let storageURL, FileManager.default.fileExists(atPath: storageURL.path) {
+                try FileManager.default.removeItem(at: storageURL)
+            }
+            credentialsLoaded = true
+            issue = nil
+        } catch {
+            credentialsLoaded = false
+            issue = "The saved ChatGPT connection could not be opened. \(error.localizedDescription)"
         }
         activeID = store.selectedID
         updateAccounts()
@@ -92,14 +119,11 @@ private struct ChatGPTStore: Codable {
         }
     }
     private func persist() throws {
-        guard let storageURL else { throw ConnectionError.problem("Local connection storage is unavailable.") }
-        let directory = storageURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                               attributes: [.posixPermissions: 0o700])
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        guard credentialsLoaded else { throw ConnectionError.problem("Unlock this device and retry the secure ChatGPT connection.") }
         store.selectedID = activeID
-        try JSONEncoder().encode(store).write(to: storageURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
+        let data = try JSONEncoder().encode(store)
+        try credentials.write(data)
+        guard try credentials.read() == data else { throw ConnectionError.problem("The ChatGPT connection could not be saved securely.") }
         updateAccounts()
     }
     func selectAccount(_ id: String) {
@@ -113,6 +137,8 @@ private struct ChatGPTStore: Codable {
 
     func connect(newAccount: Bool = false) {
         guard !busy else { return }
+        if !credentialsLoaded { reloadCredentials() }
+        guard credentialsLoaded else { return }
         #if os(macOS)
         busy = true
         signingIn = true
@@ -145,9 +171,7 @@ private struct ChatGPTStore: Codable {
                 }
                 let result = try await server.waitForCallback()
                 try Task.checkCancellation()
-                let values = Dictionary(URLComponents(url: result, resolvingAgainstBaseURL: false)!.queryItems!.map {
-                    ($0.name, $0.value ?? "")
-                }, uniquingKeysWith: { first, _ in first })
+                let values = try Self.callbackValues(result)
                 guard values["state"] == state else { throw ConnectionError.problem("The sign-in callback could not be verified.") }
                 guard values["error"] == nil else { throw ConnectionError.problem("ChatGPT sign-in was declined or cancelled.") }
                 guard let code = values["code"], !code.isEmpty else { throw ConnectionError.problem("Sign-in did not return an authorization code.") }
@@ -171,7 +195,9 @@ private struct ChatGPTStore: Codable {
                     throw ConnectionError.problem("Sign-in returned a different account. Use Add Account instead.")
                 }
                 let tokens = try Self.tokens(response, previous: nil)
-                let index = store.registrations.firstIndex { $0.clientID == clientID }!
+                guard let index = store.registrations.firstIndex(where: { $0.clientID == clientID }) else {
+                    throw ConnectionError.problem("The ChatGPT registration is unavailable. Try connecting again.")
+                }
                 store.registrations[index] = ChatGPTRegistration(clientID: clientID, subject: subject,
                                                                  email: claims["email"] as? String, tokens: tokens)
                 activeID = clientID
@@ -181,7 +207,7 @@ private struct ChatGPTStore: Codable {
             } catch is CancellationError {} catch { issue = error.localizedDescription }
         }
         #else
-        issue = "ChatGPT subscription sign-in is available in this Mac prototype. Manual groups work on iPhone and iPad."
+        issue = "Connect ChatGPT on your Mac. Writing, groups and thread approval are available on this device."
         #endif
     }
 
@@ -190,6 +216,19 @@ private struct ChatGPTStore: Codable {
         #if os(macOS)
         callback?.cancel()
         #endif
+    }
+
+    static func callbackValues(_ url: URL) throws -> [String: String] {
+        guard url.scheme == "http", url.host == "127.0.0.1", url.path == "/auth/callback",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+            throw ConnectionError.problem("The sign-in callback could not be verified.")
+        }
+        var values: [String: String] = [:]
+        for item in items {
+            guard values[item.name] == nil else { throw ConnectionError.problem("The sign-in callback contains duplicate values. Try connecting again.") }
+            values[item.name] = item.value ?? ""
+        }
+        return values
     }
 
     func disconnect() async {
@@ -333,7 +372,12 @@ private struct ChatGPTStore: Codable {
             guard line.hasPrefix("data: "), let data = line.dropFirst(6).data(using: .utf8),
                   let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             switch event["type"] as? String {
-            case "response.output_text.delta": result += event["delta"] as? String ?? ""
+            case "response.output_text.delta":
+                let delta = event["delta"] as? String ?? ""
+                guard result.utf8.count + delta.utf8.count <= 32768 else {
+                    throw ConnectionError.problem("ChatGPT returned too much text. Try the request again.")
+                }
+                result += delta
             case "response.completed": completed = true
             case "response.failed", "response.incomplete", "error":
                 throw ConnectionError.problem("ChatGPT did not complete this request. Check plan usage or try again.")
@@ -578,7 +622,7 @@ struct ChatGPTSettings: View {
                     if connection.busy { ProgressView() }
                     if connection.signingIn { Button("Cancel Sign-in") { connection.cancelSignIn() } }
                     #else
-                    Text("Subscription sign-in is available in the Mac prototype. Manual groups and writing work on this device.")
+                    Text("Connect ChatGPT on your Mac. Writing, groups and thread approval work on iPhone and iPad.")
                     #endif
                     Link("Manage ChatGPT usage and access", destination: URL(string: "https://chatgpt.com/settings/usage")!)
                 }
@@ -597,12 +641,17 @@ struct ChatGPTSettings: View {
                     Text("Find AI Connections on the Red Threads board sends the selected note and up to 40 available, unlinked notes' titles, questions and typed text to OpenAI. Photos and handwriting are not sent to OpenAI. Suggested connections remain yellow until you approve them; manual and approved threads are red.")
                         .font(TrailTypography.footnote)
                 }
-                if let issue = connection.issue { Section("Connection status") { Text(issue).foregroundStyle(TrailPalette.error) } }
+                if let issue = connection.issue {
+                    Section("Connection status") {
+                        Text(issue).foregroundStyle(TrailPalette.error)
+                        Button("Retry Secure Connection") { connection.reloadCredentials() }.disabled(connection.busy)
+                    }
+                }
             }
             .formStyle(.grouped)
-            .navigationTitle("ChatGPT Grouping")
-            .toolbar { Button("Done") { dismiss() } }
+            .navigationTitle("ChatGPT")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
             .task { await connection.refreshModels() }
-        }.frame(minWidth: 340, minHeight: 480).font(TrailTypography.body)
+        }.trailDialog()
     }
 }

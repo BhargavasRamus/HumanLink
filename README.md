@@ -1,6 +1,6 @@
 # The Human Trail
 
-A private SwiftUI prototype with encrypted local journal storage, optional encrypted iCloud sync, and optional ChatGPT features. No third-party packages or telemetry. Writing works without an account. ChatGPT features send text to OpenAI only when requested or when automatic grouping is enabled.
+A private SwiftUI field journal with encrypted local storage, optional encrypted iCloud sync, and optional ChatGPT features. No third-party packages or telemetry. Writing works without an account. ChatGPT features send text to OpenAI only when requested or when automatic grouping is enabled.
 
 - Capture a field note with a title and a question.
 - Editing uses one compact icon toolbar. Open the note title/document icon for title, question and group. Pen settings open a small palette; typing shows the paragraph-style menu. Selecting a note hides the library to give the page more space. Use the sidebar icon in the window toolbar to return to notes and groups. Narrow screens use icons with accessible labels and 44-point touch targets.
@@ -15,11 +15,27 @@ A private SwiftUI prototype with encrypted local journal storage, optional encry
 
 ## Design rules
 
+The library includes local search across titles, questions, typed text and group names, an Ungrouped collection, note previews and a count of AI thread suggestions awaiting review. The home screen opens an existing blank starter page or creates a new note. Groups are created and renamed through validated dialogs. On Mac, use Command-N for a new field note, Command-Shift-N for another journal window, and Command-Shift-L for Red Threads.
+
+All windows share one journal and ChatGPT connection. Editor bindings follow note IDs across sync updates. Editing batches local saves after a short pause and flushes pending changes when leaving a note, deactivating the app or quitting on Mac. Save failures retain edits in memory and expose Retry Save; a locked journal offers Try Again after the device is unlocked.
+
 All app-owned text uses Helvetica Neue. `AppDesign.swift` defines the shared font roles, theme colors, spacing, toolbar dimensions and paper coordinates. `DESIGN.md` maps each setting to its font, color and placement rules. Journal paragraph sizes and the 32-point ruling remain fixed.
 
 ## Run
 
+To try the app locally on a Mac without setting up an Apple Developer signing identity:
+
+```sh
+./Scripts/run-local.sh
+```
+
+This builds and opens **HumanTrail Local**, an ad-hoc-signed Mac app with its own bundle ID, preferences, Keychain items and encrypted journal under `Application Support/HumanTrailLocal`. It starts with three marked sample notes, one red manual thread and one yellow sample suggestion. Approve the sample suggestion to try the color transition without making an AI request. Your existing HumanTrail journal and accounts remain separate.
+
+iCloud is off in this build. Its compile-time local configuration uses the Mac login Keychain, so no Apple Developer team is needed. macOS may ask you to allow Keychain access after rebuilding; approve that prompt directly in macOS. Shipping builds continue to use the protected device Keychain. The two Keychain implementations are described in Apple's [Mac keychain technical note](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains).
+
 Open HumanTrail.xcodeproj in full Xcode. Select HumanTrail and My Mac or an installed iPhone/iPad Simulator, then Run. The prototype targets macOS 14 and iOS/iPadOS 17 or newer. Command Line Tools alone cannot build the iOS app. The project deliberately disables signing; a physical-device build requires separate signing setup.
+
+For the full Release build and regression checks, run `./Scripts/check.sh`. See `RELEASE.md` for signing, live service verification and distribution steps. `PRIVACY.md` describes the implemented data flows.
 
 ## Storage and privacy
 
@@ -67,7 +83,7 @@ env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXP
 
 On Mac, choose ChatGPT Grouping > Continue with ChatGPT. In the browser, use an eligible ChatGPT Plus or Pro account and authorize HumanTrail to use your plan. No API key is required. You can choose from models returned for your account, review individual AI Group suggestions, or enable automatic grouping of ungrouped notes after typing pauses. AI can select an existing group or suggest a new topic group. Notes already assigned to a group are not automatically regrouped.
 
-Requests include the current note's title, question, typed text and group names. Images and handwriting are not sent. The app uses the public Responses API with streaming and `store: false`; plan limits still apply. Registration uses PKCE, state and nonce validation, and signed identity verification against OpenAI's published keys. Credentials are stored in an owner-only directory under Application Support/HumanTrail/ChatGPT and never in the project. Signing out revokes the refresh session where possible and clears local tokens.
+Requests include the current note's title, question, typed text and group names. Images and handwriting are not sent. The app uses the public Responses API with streaming and `store: false`; plan limits still apply. Registration uses PKCE, state and nonce validation, and signed identity verification against OpenAI's published keys. Credentials are stored in a device-only Keychain item. Existing file-based credentials migrate only after the Keychain replacement is verified, then the old connection file is removed. Signing out revokes the refresh session where possible and clears local tokens.
 
 Subscription sign-in is implemented for the Mac prototype. iPhone/iPad support encrypted storage, iCloud sync, groups, typing and drawing; subscription connection needs separate mobile work. Live AI grouping requires completing browser authorization and has not been verified with an authorized account in this development session.
 

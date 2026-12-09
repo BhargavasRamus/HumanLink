@@ -21,6 +21,7 @@ final class TestJournalKeys: JournalKeyStore {
     var identity = "test-account"
     var blobs: [String: Data] = [:]
     var failChanges = false
+    var beforeChanges: (() -> Void)?
     var beforeSave: (() -> Void)?
     var accountReads = 0
     var changeAccountOnRead: Int?
@@ -33,6 +34,8 @@ final class TestJournalKeys: JournalKeyStore {
     }
     func prepare() async throws {}
     func changes(since: Data?) async throws -> JournalCloudPage {
+        beforeChanges?()
+        beforeChanges = nil
         if failChanges { throw JournalStorageError.problem("Offline") }
         return JournalCloudPage(records: try blobs.keys.sorted().map(record), token: Data([1]), moreComing: false)
     }
@@ -223,10 +226,12 @@ final class TestJournalKeys: JournalKeyStore {
         journal.entries[0].bodyText = "UNSENT LOCAL EDIT"
         journal.save()
         cloud.failChanges = true
+        cloud.beforeChanges = { journal.entries[0].bodyText = "EDIT WHILE NETWORK FAILS"; journal.scheduleSave() }
         await journal.sync()
-        try check(journal.entries[0].bodyText == "UNSENT LOCAL EDIT" && !journal.isCloudOnly(note.id))
+        try check(journal.entries[0].bodyText == "EDIT WHILE NETWORK FAILS" && !journal.isCloudOnly(note.id))
+        try check((try controllerVault.load()).archive.entries[0].bodyText == "EDIT WHILE NETWORK FAILS")
         cloud.failChanges = false
-        cloud.beforeSave = { journal.entries[0].bodyText = "EDIT DURING UPLOAD"; journal.save() }
+        cloud.beforeSave = { journal.entries[0].bodyText = "EDIT DURING UPLOAD"; journal.scheduleSave() }
         await journal.sync()
         let afterUpload = try controllerVault.load()
         try check(afterUpload.stamps[name]!.pending && journal.entries[0].bodyText == "EDIT DURING UPLOAD")
