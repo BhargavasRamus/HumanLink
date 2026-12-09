@@ -40,6 +40,13 @@ For the full Release build and regression checks, run `./Scripts/check.sh`. See 
 
 ## Storage and privacy
 
+Opening the app now requires Face ID, Touch ID, or the device/login password. The app locks when it leaves the foreground, including on Mac, and loads journal contents and ChatGPT credentials after authentication. A failed final save keeps unsaved changes hidden until the next authenticated unlock.
+
+Cloud sync remembers observed note revisions, preserves unfamiliar older edits separately, and uses a monotonic local timestamp for connection edits/removals. Unreadable cloud records are retained for retry without blocking unrelated notes or explicit deletions. Mac builds enable the hardened runtime; the local build script also signs with runtime protection.
+
+Safety limits are 8 MB and 40 megapixels per image, 24 images and 32 MB of encoded content per note, 200,000 typed characters and 2,000 paragraphs. Oversized imports are rejected. Rendering has bounded page and raster sizes. Existing files are kept when content cannot be saved safely. `JournalSecurityChecks` covers authentication, failed-save recovery, replay, clock skew, input limits, quarantined-record recovery and OAuth socket cleanup. Actual biometric prompts and iCloud Keychain propagation still require signed-device verification.
+
+
 Open **Storage & Privacy** in the library to enable sync or check its status. Sync is off by default. Notes save locally before any network request. Once synced, notes edited or opened in the last 30 days remain available offline; older notes retain a small encrypted index entry and download when opened. Unsynced changes and the open note are never evicted. With sync disabled, all existing offline content is retained. Pausing sync keeps the existing iCloud copies.
 
 `JournalVault.swift` encrypts the local archive with AES-256-GCM and a device-only, unlocked-device Keychain key. Images, handwriting, typed text, group names and the index are inside the encrypted archive. On iPhone/iPad, files also use complete Data Protection, and the journal is covered while inactive to avoid readable app-switcher previews. Local files use owner-only permissions and are excluded from device backups. With sync off, the device holds the only copy. The app fails closed if keys are missing or locked; it never replaces a missing key while opening existing ciphertext.

@@ -19,7 +19,7 @@ APP="$BUILD_ROOT/Build/Products/Debug/HumanTrailLocal.app"
 # only those two attributes from this generated bundle before signing it.
 xattr -r -d com.apple.FinderInfo "$APP" 2>/dev/null || true
 xattr -r -d com.apple.ResourceFork "$APP" 2>/dev/null || true
-codesign --force --deep --sign - --identifier private.humantrail.local "$APP"
+codesign --force --deep --options runtime --sign - --identifier private.humantrail.local "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Opening $APP"
 open "$APP"

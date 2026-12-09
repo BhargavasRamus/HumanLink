@@ -45,7 +45,13 @@ private struct ChatGPTStore: Codable {
     var selectedID: String?
 }
 
-@MainActor final class ChatGPTConnection: ObservableObject {
+@MainActor protocol JournalPrivateConnection {
+    var signingIn: Bool { get }
+    func unlockForPrivacy()
+    func lockForPrivacy(preservingSignIn: Bool)
+}
+
+@MainActor final class ChatGPTConnection: ObservableObject, JournalPrivateConnection {
     @Published private(set) var accounts: [ChatGPTAccount] = []
     @Published private(set) var activeID: String?
     @Published private(set) var models: [ChatGPTModel] = []
@@ -58,10 +64,11 @@ private struct ChatGPTStore: Codable {
     #if os(macOS)
     private var callback: ChatGPTCallbackServer?
     #endif
-    private let session: URLSession
+    private var session: URLSession
     private let credentials: any ConnectionCredentialStore
     private let storageURL: URL?
     private var credentialsLoaded = false
+    private var privacyLocked = false
     nonisolated static var defaultLegacyURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("HumanTrail/ChatGPT", isDirectory: true).appendingPathComponent("connection.json")
@@ -77,13 +84,39 @@ private struct ChatGPTStore: Codable {
         var errorDescription: String? { if case .problem(let message) = self { return message }; return nil }
     }
 
-    init(credentials: any ConnectionCredentialStore = ConnectionKeychain(), legacyURL: URL? = ChatGPTConnection.defaultLegacyURL) {
+    init(credentials: any ConnectionCredentialStore = ConnectionKeychain(), legacyURL: URL? = ChatGPTConnection.defaultLegacyURL,
+         deferOpening: Bool = false) {
         self.credentials = credentials
         storageURL = legacyURL
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 90
         session = URLSession(configuration: config)
+        if !deferOpening { reloadCredentials() }
+    }
+
+    func unlockForPrivacy() {
+        privacyLocked = false
         reloadCredentials()
+    }
+
+    func lockForPrivacy(preservingSignIn: Bool = false) {
+        privacyLocked = true
+        // The browser handoff hides the journal while allowing the explicitly
+        // initiated PKCE exchange to finish. Its cached credentials are then cleared.
+        if preservingSignIn && signingIn { return }
+        cancelSignIn()
+        clearPrivateMemory()
+    }
+
+    private func clearPrivateMemory() {
+        session.invalidateAndCancel()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 90
+        session = URLSession(configuration: configuration)
+        store = ChatGPTStore()
+        credentialsLoaded = false
+        activeID = nil
+        accounts = []; models = []; selectedModel = ""
     }
 
     func reloadCredentials() {
@@ -144,7 +177,10 @@ private struct ChatGPTStore: Codable {
         signingIn = true
         issue = nil
         signInTask = Task {
-            defer { busy = false; signingIn = false; callback?.cancel(); callback = nil; signInTask = nil }
+            defer {
+                busy = false; signingIn = false; callback?.cancel(); callback = nil; signInTask = nil
+                if privacyLocked { clearPrivateMemory() }
+            }
             do {
                 let previous = newAccount ? nil : registration
                 let verifier = try Self.randomString()
@@ -203,7 +239,7 @@ private struct ChatGPTStore: Codable {
                 activeID = clientID
                 try persist()
                 guard ready else { throw ConnectionError.problem("Connected for identity only. Authorize ChatGPT plan usage to enable grouping.") }
-                try await loadModels()
+                if !privacyLocked { try await loadModels() }
             } catch is CancellationError {} catch { issue = error.localizedDescription }
         }
         #else
@@ -523,6 +559,8 @@ private struct ChatGPTStore: Codable {
     private var received: URL?
     private var finished = false
     private var timeout: Task<Void, Never>?
+    private var clients: [ObjectIdentifier: NWConnection] = [:]
+    private var clientTimeouts: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     init(state: String) throws {
         self.state = state
@@ -547,8 +585,17 @@ private struct ChatGPTStore: Codable {
                 }
             }
             listener.newConnectionHandler = { [weak self] connection in
-                connection.start(queue: .main)
-                Task { @MainActor [weak self] in self?.receive(connection, accumulated: Data()) }
+                Task { @MainActor [weak self, connection] in
+                    guard let self, !self.finished, self.clients.count < 8 else { connection.cancel(); return }
+                    let id = ObjectIdentifier(connection)
+                    self.clients[id] = connection
+                    connection.start(queue: .main)
+                    self.clientTimeouts[id] = Task { [weak self, weak connection] in
+                        do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                        if let connection { self?.close(connection) }
+                    }
+                    self.receive(connection, accumulated: Data())
+                }
             }
             listener.start(queue: .main)
             timeout = Task { [weak self] in
@@ -564,11 +611,11 @@ private struct ChatGPTStore: Codable {
     private func receive(_ connection: NWConnection, accumulated: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, complete, error in
             Task { @MainActor [weak self] in
-            guard let self else { connection.cancel(); return }
+            guard let self, !self.finished else { connection.cancel(); return }
             let all = accumulated + (data ?? Data())
-            guard error == nil, all.count <= 16384 else { connection.cancel(); return }
+            guard error == nil, all.count <= 16384 else { self.close(connection); return }
             guard let request = String(data: all, encoding: .utf8), request.contains("\r\n\r\n") else {
-                if !complete { self.receive(connection, accumulated: all) } else { connection.cancel() }
+                if !complete { self.receive(connection, accumulated: all) } else { self.close(connection) }
                 return
             }
             let fields = request.components(separatedBy: "\r\n")[0].split(separator: " ")
@@ -577,12 +624,14 @@ private struct ChatGPTStore: Codable {
             let valid = components?.path == "/auth/callback" && components?.queryItems?.first(where: { $0.name == "state" })?.value == self.state
             let body = valid ? "You can return to The Human Trail to finish connecting ChatGPT." : "Invalid sign-in callback."
             let response = "HTTP/1.1 \(valid ? "200 OK" : "400 Bad Request")\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n\(body)"
+            self.detach(connection)
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
             if valid, let url, !self.finished {
                 self.received = url
                 self.finished = true
                 self.callbackContinuation?.resume(returning: url); self.callbackContinuation = nil
                 self.listener.cancel(); self.timeout?.cancel()
+                self.closeClients()
             }
             }
         }
@@ -592,8 +641,21 @@ private struct ChatGPTStore: Codable {
         readyContinuation?.resume(throwing: error); readyContinuation = nil
         callbackContinuation?.resume(throwing: error); callbackContinuation = nil
         listener.cancel(); timeout?.cancel()
+        closeClients()
     }
-    func cancel() { if !finished { fail(CancellationError()) } else { listener.cancel(); timeout?.cancel() } }
+    private func detach(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        clients.removeValue(forKey: id)
+        clientTimeouts.removeValue(forKey: id)?.cancel()
+    }
+    private func close(_ connection: NWConnection) { detach(connection); connection.cancel() }
+    private func closeClients() {
+        for connection in Array(clients.values) { close(connection) }
+    }
+    func cancel() {
+        if !finished { fail(CancellationError()) }
+        else { listener.cancel(); timeout?.cancel(); closeClients() }
+    }
 }
 #endif
 

@@ -6,6 +6,8 @@ HumanTrail is a private field journal. Writing and local search work without an 
 
 Titles, questions, typed text, images, handwriting, groups and thread explanations are stored in an encrypted journal on your device. Its encryption key is kept in the device's protected Keychain. Local search reads the journal on your device.
 
+HumanTrail requires device-owner authentication before opening the journal and locks when it leaves the foreground. Locking cancels ChatGPT network tasks and clears displayed journal content. An explicitly initiated browser sign-in can finish while the journal remains locked; its cached credentials are cleared when that exchange finishes. If a final encrypted save fails, unsaved changes remain hidden in memory until the owner unlocks and retries the save.
+
 Local journal files are excluded from device backups. With iCloud sync off, the device holds the only journal copy. PDF exports are readable files in the location you choose. HumanTrail cannot recover a journal if its encryption keys are lost.
 
 ## Optional iCloud sync
@@ -13,6 +15,8 @@ Local journal files are excluded from device backups. With iCloud sync off, the 
 Sync is off on first use. Enabling it uploads encrypted notes, groups and thread connections to your private CloudKit database. Content is encrypted before upload, and the sync keys travel through iCloud Passwords & Keychain. The app does not operate a separate journal server or hold a recovery key.
 
 Apple operates the iCloud service and can see service metadata, including record sizes and sync times. Use the same Apple Account and enable iCloud Passwords & Keychain on each device. Pausing sync stops future synchronization and keeps existing iCloud copies. Use your device's iCloud storage controls to manage those copies.
+
+Downloaded notes retain complete encrypted local copies, including older notes. Deleting HumanTrail data directly from iCloud pauses sync without erasing those local copies. Restore iCloud from This Device requires confirmation and uploads locally available notes, groups and connections back to the same Apple Account. Content never downloaded to a device cannot be restored from that device. Deleting a note inside HumanTrail still removes it from the journal and syncs that deletion to other devices.
 
 ## Optional ChatGPT features
 

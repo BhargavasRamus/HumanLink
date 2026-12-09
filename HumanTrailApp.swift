@@ -15,8 +15,11 @@ import AppKit
 struct HumanTrailApp: App {
     @StateObject private var journal = AppRuntime.makeJournal()
     @StateObject private var chatGPT = AppRuntime.makeChatGPT()
+    @StateObject private var security = JournalSecuritySession()
     var body: some Scene {
-        WindowGroup(id: "journal") { JournalView(journal: journal, chatGPT: chatGPT).font(TrailTypography.body) }
+        WindowGroup(id: "journal") {
+            JournalSecurityGate(session: security, journal: journal, connection: chatGPT).font(TrailTypography.body)
+        }
             #if os(macOS)
             .defaultSize(width: 1100, height: 800)
             #endif
@@ -542,7 +545,7 @@ struct EntryView: View {
                 for url in try result.get() {
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    addImage(try Data(contentsOf: url))
+                    addImage(try JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumImageBytes))
                 }
             } catch { imageIssue = "Image import failed. Please try another image." }
         }
@@ -825,10 +828,20 @@ struct EntryView: View {
     }
 
     private func addImage(_ data: Data) {
+        guard data.count <= JournalSecurityLimits.maximumImageBytes,
+              entry.images.count < JournalSecurityLimits.maximumImages else {
+            imageIssue = "Use an image smaller than 8 MB, with at most 24 images per note."; return
+        }
+        do { try JournalSecurityLimits.validateImage(data) }
+        catch { imageIssue = error.localizedDescription; return }
         guard journalPlatformImage(data) != nil else {
             imageIssue = "This image could not be opened."; return
         }
         let image = JournalImage(data: data)
+        var updated = entry
+        updated.images.append(image)
+        do { try JournalSecurityLimits.validate(updated) }
+        catch { imageIssue = error.localizedDescription; return }
         entry.images.append(image)
         selectedImage = image.id
         arrangingImages = true

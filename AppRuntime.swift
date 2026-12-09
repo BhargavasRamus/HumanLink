@@ -15,19 +15,24 @@ enum AppRuntime {
         #if LOCAL_DEVELOPMENT && os(macOS)
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("HumanTrailLocal", isDirectory: true)
-        let journal = Journal(directory: directory, keys: LocalJournalKeys())
-        seedExamples(in: journal)
-        return journal
+        return Journal(directory: directory, keys: LocalJournalKeys(), deferOpening: true)
         #else
-        return Journal()
+        return Journal(deferOpening: true)
         #endif
     }
 
     @MainActor static func makeChatGPT() -> ChatGPTConnection {
         #if LOCAL_DEVELOPMENT && os(macOS)
-        return ChatGPTConnection(credentials: LocalConnectionCredentials(), legacyURL: nil)
+        return ChatGPTConnection(credentials: LocalConnectionCredentials(), legacyURL: nil, deferOpening: true)
         #else
-        return ChatGPTConnection()
+        return ChatGPTConnection(deferOpening: true)
+        #endif
+    }
+
+    @MainActor static func unlockJournal(_ journal: Journal) {
+        journal.unlockForPrivacy()
+        #if LOCAL_DEVELOPMENT && os(macOS)
+        seedExamples(in: journal)
         #endif
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 #if os(iOS)
 import UIKit
 #else
@@ -38,11 +39,17 @@ struct JournalImage: Codable, Identifiable {
 }
 
 func journalPlatformImage(_ data: Data?) -> Image? {
-    guard let data else { return nil }
+    guard let data, data.count <= JournalSecurityLimits.maximumImageBytes,
+          let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048
+          ] as CFDictionary) else { return nil }
     #if os(iOS)
-    return UIImage(data: data).map { Image(uiImage: $0) }
+    return Image(uiImage: UIImage(cgImage: thumbnail))
     #else
-    return NSImage(data: data).map { Image(nsImage: $0) }
+    return Image(nsImage: NSImage(cgImage: thumbnail, size: CGSize(width: thumbnail.width, height: thumbnail.height)))
     #endif
 }
 

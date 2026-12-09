@@ -21,17 +21,20 @@ import CloudKit
     private var generation = UUID()
     private var scheduledSync: Task<Void, Never>?
     private var openID: UUID?
+    private var privacyLocked = false
 
-    init(directory: URL? = nil, keys: any JournalKeyStore = JournalKeychain(), cloud: (any JournalCloudTransport)? = nil) {
+    init(directory: URL? = nil, keys: any JournalKeyStore = JournalKeychain(), cloud: (any JournalCloudTransport)? = nil,
+         deferOpening: Bool = false) {
         let directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("HumanTrail", isDirectory: true)
         vault = JournalVault(directory: directory, cipher: JournalCipher(keys: keys))
         self.cloud = cloud
-        retryOpening()
+        privacyLocked = deferOpening
+        if !deferOpening { retryOpening() }
     }
 
     func retryOpening() {
-        guard !isReady else { return }
+        guard !isReady, !privacyLocked else { return }
         do {
             state = try vault.load()
             isReady = true
@@ -41,6 +44,30 @@ import CloudKit
         } catch {
             issue = "The journal could not be opened. Existing files were left untouched. \(error.localizedDescription)"
         }
+    }
+
+    func unlockForPrivacy() {
+        privacyLocked = false
+        if hasPendingSave {
+            isReady = true
+            publish()
+            save()
+        } else { retryOpening() }
+    }
+
+    func lockForPrivacy() {
+        flushPendingChanges()
+        generation = UUID()
+        scheduledSync?.cancel()
+        pendingSave?.cancel()
+        privacyLocked = true
+        isReady = false
+        // Keep unsaved changes in memory if a locked Keychain prevented the final save.
+        // The authentication gate remains closed until the owner unlocks the app again.
+        if !hasPendingSave { state = JournalVaultState() }
+        entries = []; groups = []; threads = []
+        syncEnabled = false
+        openID = nil
     }
 
     private func publish() {
@@ -169,12 +196,14 @@ import CloudKit
             try persist()
             publish()
         } catch {
-            state.syncEnabled = false
-            syncEnabled = false
-            syncMessage = error.localizedDescription
+            if expected == generation {
+                state.syncEnabled = false
+                syncEnabled = false
+                syncMessage = error.localizedDescription
+            }
         }
         syncing = false
-        if state.syncEnabled { await sync() }
+        if expected == generation, state.syncEnabled { await sync() }
     }
     func pauseSync() {
         generation = UUID()
@@ -200,22 +229,47 @@ import CloudKit
             let service = try transport()
             try await verify(service, generation: expected)
             syncMessage = "Syncing encrypted notes…"
+            for name in state.quarantinedRecords.sorted().prefix(32) {
+                let record = try await service.fetch(name)
+                try await verify(service, generation: expected)
+                try captureEdits()
+                guard let record else {
+                    try commit { $0.quarantinedRecords.remove(name) }
+                    continue
+                }
+                guard let payload = try? decode(record) else { continue }
+                try commit {
+                    try $0.merge(payload)
+                    $0.quarantinedRecords.remove(name)
+                }
+            }
             var more = true
             while more {
                 let page: JournalCloudPage
                 do { page = try await service.changes(since: state.changeToken) }
                 catch let error as CKError where error.code == .changeTokenExpired {
+                    guard expected == generation else { throw CancellationError() }
                     guard state.changeToken != nil else { throw error }
                     try captureEdits()
                     try commit { $0.changeToken = nil }
                     continue
                 }
                 try await verify(service, generation: expected)
-                // Decode the entire page first. A missing key must not advance the change token.
-                let payloads = try page.records.map(decode)
+                // Persist a retry list before advancing the token. One unreadable record
+                // must not block unrelated notes or an explicitly requested deletion.
+                var payloads: [JournalSyncPayload] = []
+                var unreadable: Set<String> = []
+                for record in page.records {
+                    do { payloads.append(try decode(record)) }
+                    catch { unreadable.insert(record.recordID.recordName) }
+                }
                 try captureEdits()
                 try commit { state in
-                    for payload in payloads { try state.merge(payload) }
+                    state.quarantinedRecords.formUnion(unreadable)
+                    for payload in payloads {
+                        try state.merge(payload)
+                        state.quarantinedRecords.remove(payload.name)
+                    }
                     // HumanTrail uses encrypted deletion markers. Preserve cached
                     // content if a CloudKit record is removed outside the app.
                     for deleted in page.deletions {
@@ -240,8 +294,18 @@ import CloudKit
                 try await verify(service, generation: expected)
                 try captureEdits()
                 if let existing {
-                    let remote = try decode(existing)
-                    try commit { try $0.merge(remote) }
+                    var remote: JournalSyncPayload?
+                    do { remote = try decode(existing) }
+                    catch {
+                        try commit { $0.quarantinedRecords.insert(name) }
+                        guard state.payload(name: name)?.deletedEntryID != nil else { continue }
+                    }
+                    if let remote {
+                        try commit {
+                            try $0.merge(remote)
+                            $0.quarantinedRecords.remove(name)
+                        }
+                    }
                 }
                 guard state.stamps[name]?.pending == true, let payload = state.payload(name: name) else {
                     try persist(); publish(); continue
@@ -262,7 +326,10 @@ import CloudKit
                     _ = try await service.save(record)
                     try await verify(service, generation: expected)
                     try captureEdits()
-                    try commit { $0.acknowledge(payload) }
+                    try commit {
+                        $0.acknowledge(payload)
+                        $0.quarantinedRecords.remove(name)
+                    }
                 } catch let error as CKError where error.code == .serverRecordChanged {
                     try await verify(service, generation: expected)
                     if let server = error.serverRecord {
@@ -279,6 +346,7 @@ import CloudKit
             // immediately before eviction so an old acknowledgement alone can never remove the last copy.
             for id in state.cacheCandidates(keeping: openID) {
                 let name = "entry.\(id.uuidString)"
+                guard !state.quarantinedRecords.contains(name) else { continue }
                 try await verify(service, generation: expected)
                 let record = try await service.fetch(name)
                 try await verify(service, generation: expected)
@@ -299,12 +367,16 @@ import CloudKit
                 $0.trimCache(keeping: openID, verifiedIDs: verifiedIDs)
             }
             let waiting = state.stamps.values.contains(where: \.pending)
-            if conflicted { syncMessage = "Both edits are safe. Remaining changes will sync on the next pass." }
+            if !state.quarantinedRecords.isEmpty {
+                syncMessage = "Other changes synced. \(state.quarantinedRecords.count) cloud records need a key or repair. Their cloud copies were left untouched; Sync Now retries them."
+            }
+            else if conflicted { syncMessage = "Both edits are safe. Remaining changes will sync on the next pass." }
             else if waiting { syncMessage = "Changes are saved locally. Remaining changes will sync on the next pass." }
             else { syncMessage = "Up to date. The last 30 days and notes you opened recently are available offline." }
         } catch is CancellationError {
             syncMessage = "Sync paused. Changes remain on this device."
         } catch {
+            guard expected == generation, !privacyLocked else { return }
             // Preserve editor changes still waiting for the short local-save debounce.
             if hasPendingSave {
                 do { try captureEdits(); try persist() }
@@ -318,7 +390,8 @@ import CloudKit
     private func decode(_ record: CKRecord) throws -> JournalSyncPayload {
         guard record.recordType == "EncryptedItem", let asset = record["payload"] as? CKAsset,
               let url = asset.fileURL else { throw JournalStorageError.problem("An iCloud record is incomplete. Try syncing again.") }
-        let data = try vault.cipher.open(Data(contentsOf: url), cloud: true, context: record.recordID.recordName)
+        let bytes = try JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumAssetBytes)
+        let data = try vault.cipher.open(bytes, cloud: true, context: record.recordID.recordName)
         let payload = try JSONDecoder().decode(JournalSyncPayload.self, from: data)
         try payload.validate(name: record.recordID.recordName)
         return payload

@@ -67,7 +67,7 @@ final class TestJournalKeys: JournalKeyStore {
         var note = Entry()
         note.title = "PRIVATE TITLE MARKER"
         note.bodyText = "PRIVATE BODY MARKER"
-        note.images = [JournalImage(data: Data("PRIVATE IMAGE MARKER".utf8))]
+        note.images = [JournalImage(data: Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJ1kAAAAASUVORK5CYII=")!)]
         note.ink = Data("PRIVATE INK MARKER".utf8)
         let archive = JournalArchive(entries: [note], groups: [JournalGroup(name: "Private group")])
         let legacyURL = directory.appendingPathComponent("journal.json")
@@ -302,8 +302,8 @@ final class TestJournalKeys: JournalKeyStore {
         let waiting = Journal(directory: waitingDir, keys: waitingKeys, cloud: cloud)
         await waiting.enableSync()
         let waitingState = try JournalVault(directory: waitingDir, cipher: JournalCipher(keys: waitingKeys)).load()
-        try check(waitingState.changeToken == nil && waiting.entries.count == 1)
-        try check(waitingState.stamps.values.allSatisfy(\.pending))
+        try check(waitingState.changeToken != nil && waiting.entries.count == 1)
+        try check(!waitingState.quarantinedRecords.isEmpty)
         waiting.pauseSync()
 
         // A locked Keychain keeps existing encrypted bytes unchanged and disables editing.
