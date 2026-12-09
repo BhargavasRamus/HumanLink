@@ -5,6 +5,7 @@ import CloudKit
     @Published var entries: [Entry] = []
     @Published var groups: [JournalGroup] = []
     @Published var threads: [JournalThread] = []
+    @Published var boardPlacements: [UUID: BoardPlacement] = [:]
     @Published var issue: String?
     @Published private(set) var isReady = false
     @Published private(set) var hasPendingSave = false
@@ -47,11 +48,13 @@ import CloudKit
         entries = state.archive.entries
         groups = state.archive.groups
         threads = state.archive.threads
+        boardPlacements = state.boardPlacements
         syncEnabled = state.syncEnabled
         lastSync = state.lastSync
     }
     private func captureEdits() throws {
         state.archive = JournalArchive(entries: entries, groups: groups, threads: threads)
+        state.boardPlacements = boardPlacements
         try state.reconcile()
     }
     private func persist() throws {

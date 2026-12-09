@@ -23,6 +23,10 @@ All app-owned text uses **Helvetica Neue**. Use its Regular, Medium, Bold and It
 | Empty-state title | 32 pt | Bold | Scales with large-title text style |
 | PDF note title | 26 pt | Medium | Fixed export size |
 | PDF research question | 16 pt | Regular | Fixed export size |
+| Evidence-card title | 17 pt | Medium | Fixed logical size, scales with board zoom |
+| Evidence-card body | 13 pt | Regular | Fixed logical size, scales with board zoom |
+| Evidence-card metadata | 10 pt | Medium | Fixed logical size, scales with board zoom |
+| Thread explanation strip | 12 pt | Regular | One line along its relationship; full text in the story panel and review dialog |
 
 UI accessibility scaling does not change a journal's paper coordinates or stored paragraph sizes. Text entered or pasted into a journal is normalized to the selected paragraph preset. Switching between Type and Write keeps the page zoom and paragraph sizes stable.
 
@@ -38,6 +42,8 @@ UI accessibility scaling does not change a journal's paper coordinates or stored
 | Success | `#296E45` |
 | Manual / approved thread | `#C71F29` · solid line and confirmation label |
 | AI suggested thread | `#F5B814` · dashed line and “Needs approval” label |
+| Evidence-board cork | `#A88257` to `#C9A878` |
+| Evidence paper / photo paper | `#FAF2D9` / `#FCFAED` |
 | Text on a filled accent control | White |
 | Selection background | Theme accent at 12% opacity |
 | Paper ruling | Primary ink at 22% opacity |
@@ -79,7 +85,10 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | New image size | Fit inside 260 x 300 pt, centered | Resize to at least 60 pt wide where available space permits |
 | Image resize handle | 32 pt circle, offset 10 pt from the lower-right corner | Accent fill, white icon |
 | PDF page margin | 32 pt | Uses the same paper width, text layout and image coordinates as the editor |
-| Thread board cards | 224 x 176 pt | 560 pt connection span, 200 pt row spacing, 32 pt board padding |
+| Evidence-board cards | 222 pt wide; 212 pt text / 262 pt photo height | Pins anchor the threads; small stable paper rotations create a clipping-board appearance |
+| Evidence-board zoom | 12%–180% | Pan the background, drag cards, pinch to zoom or fit the entire graph |
+| Thread explanation strips | Up to 320 pt wide; one line | Rotate along the actual thread and open its review dialog on selection |
+| Story inspector | Ideal 310 pt width on Mac | Shows the actual reading path and adjacent relationships; adapts to a sheet on iPhone/iPad |
 | Library sidebar | 240–360 pt, ideal 280 pt | Search, collections, note previews and save status remain outside the writing canvas |
 | Home content | Maximum 560 pt width | Actions stack when horizontal space is limited |
 | Panels | 12 pt corner radius, 16 pt padding | Used for library search and home note cards |
@@ -87,7 +96,9 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 
 ## Interaction rules
 
-The Red Threads board uses 224 × 176 pt note cards, 200 pt connection rows, a 560 pt thread span and 32 pt board padding (`TrailLayout.thread*`). Every connection carries one line explaining the relationship. Explanations use caption typography and open an editor on selection. On narrow screens or with accessibility text sizes, connections stack vertically. Only explicit approval or manual creation makes a thread red; editing a suggested explanation leaves it pending. Status text and dashed/solid line styles accompany the colors.
+The Red Threads board shows the full graph of notes and cross-connections on a cork surface. All cards use the shared typography; board-only text is fixed in its logical canvas coordinates (17 pt Medium title, 13 pt body, 10 pt Medium metadata, 12 pt thread explanations) and scales with board zoom. The journal's existing paragraph presets and paper geometry are unchanged. Photos are thumbnails of the note's own images. Pins can be dragged to create manual connections; paper cards can be moved independently, and their positions persist locally.
+
+Manual and approved threads are solid red, while pending suggestions are dashed yellow. Explanations sit along the strings as single-line paper strips. The story inspector uses normal scalable UI typography and follows actual links; it does not generate a fictional narrative. VoiceOver actions expose card selection, opening notes and moving cards. Thumbnail caching and viewport culling limit work while moving through a larger board.
 
 Library search stays local. A failed save exposes a retry action, and a journal that could not be opened exposes a recovery action in both the library and detail pane. On iPhone/iPad, the inactive-scene privacy cover applies to the journal, thread board, dialogs and note details. AI grouping pauses while the scene is inactive.
 

@@ -1,5 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+BUILD_ONLY=false
+if [ "${1:-}" = --build-only ]; then
+    BUILD_ONLY=true
+elif [ "$#" -gt 0 ]; then
+    echo "Usage: $0 [--build-only]" >&2
+    exit 2
+fi
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 BUILD_ROOT="$PROJECT_ROOT/tmp/local-build"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -21,5 +28,9 @@ xattr -r -d com.apple.FinderInfo "$APP" 2>/dev/null || true
 xattr -r -d com.apple.ResourceFork "$APP" 2>/dev/null || true
 codesign --force --deep --sign - --identifier private.humantrail.local "$APP"
 codesign --verify --deep --strict "$APP"
-echo "Opening $APP"
-open "$APP"
+if [ "$BUILD_ONLY" = true ]; then
+    echo "Built $APP"
+else
+    echo "Opening $APP"
+    open "$APP"
+fi

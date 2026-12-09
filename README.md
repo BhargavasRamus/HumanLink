@@ -93,13 +93,17 @@ Official integration: https://developers.openai.com/cookbook/articles/sign-in-wi
 
 ## Red Threads
 
-Choose a focus note on the Red Threads board, then **New Thread** to choose another note and write a one-line explanation (up to 140 characters). Manual threads are red immediately. Select an explanation to edit it; use a connection's menu to focus the other note or remove the thread. Connections work across groups and are visible from either endpoint. Wide windows show a branching board; narrow windows show the connections vertically.
+Red Threads is a spatial evidence board: notes and their images become pinned paper cards, and every connection is visible as part of the same web. Related notes start near each other. Drag a card to arrange it, drag the background to explore, and pinch or use the zoom controls. **Fit All** brings the story back into view. Card positions are saved in the encrypted journal on this device; the connection graph continues to sync through iCloud when enabled.
 
-**Find AI Connections** uses the existing ChatGPT connection. It considers up to 40 locally available, unlinked notes and returns up to five connections with short explanations. Only titles, questions and typed text are sent to OpenAI; images and handwriting are excluded from AI requests. Yellow suggestions are saved for later review. Choose **Approve** on a suggestion to turn the same thread red, or **Dismiss Suggestion** from its menu to remove it. Existing manual or approved connections are never downgraded by AI.
+Choose **New Thread**, or drag one note's pin onto another card, then write a one-line explanation (up to 140 characters). Manual threads are red immediately. Select an explanation on a string to review, edit, approve or remove that connection. Yellow AI suggestions turn red after approval. Notes can be linked across groups; the collection menu lets you view a particular story.
+
+Select a card and open **Follow the Story** to read its connections. Following a neighboring thought builds a reading path with the real explanations between notes. Double-click a card, or choose **Open Note**, to return to the full journal page. Photos on the board come from the note's own images; the app does not invent supporting evidence.
+
+**AI Connections** uses the existing ChatGPT connection for the selected thought. It considers up to 40 locally available, unlinked notes and returns up to five connections with short explanations. Only titles, questions and typed text are sent to OpenAI; images and handwriting are excluded from AI requests. Yellow suggestions are saved for later review. Choose **Approve** in the story panel or **Approve and Turn Red** when reviewing a yellow thread. **Dismiss Suggestion** removes an unwanted recommendation. Existing manual or approved connections are never downgraded by AI.
 
 Check the flow with three notes: create a manual connection and verify its red line and explanation; request AI connections and verify yellow dashed suggestions; approve one and verify its line turns solid red while the explanation remains. Close and reopen the app to check that connections, explanations and approval states persist. Older journals load with an empty thread list.
 
-Thread links and review states are stored in this device's encrypted journal. Run the automated thread checks with full Xcode:
+Thread links, review states and card positions are stored in the encrypted journal. Layout positions stay local to the device. Run the automated thread checks with full Xcode:
 
 ```sh
 env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalThreadChecks.swift -o /tmp/humantrail-thread-checks

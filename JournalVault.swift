@@ -159,6 +159,7 @@ struct JournalVaultState: Codable {
     var lastSync: Date?
     var legacyCleanupPending = false
     var linkRevisions: [UUID: JournalLinkRevision] = [:]
+    var boardPlacements: [UUID: BoardPlacement] = [:]
     var deletedEntries: Set<UUID> = []
 
     static func digest<T: Encodable>(_ value: T) throws -> Data {
@@ -352,7 +353,7 @@ struct JournalVaultState: Codable {
 extension JournalVaultState {
     private enum CodingKeys: String, CodingKey {
         case archive, stamps, cloudOnly, lastOpened, account, syncEnabled, cloudKeyID, changeToken, lastSync
-        case legacyCleanupPending, linkRevisions, deletedEntries
+        case legacyCleanupPending, linkRevisions, deletedEntries, boardPlacements
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -367,6 +368,7 @@ extension JournalVaultState {
         lastSync = try values.decodeIfPresent(Date.self, forKey: .lastSync)
         legacyCleanupPending = try values.decodeIfPresent(Bool.self, forKey: .legacyCleanupPending) ?? false
         linkRevisions = try values.decodeIfPresent([UUID: JournalLinkRevision].self, forKey: .linkRevisions) ?? [:]
+        boardPlacements = (try values.decodeIfPresent([UUID: BoardPlacement].self, forKey: .boardPlacements) ?? [:]).filter { $0.value.isValid }
         deletedEntries = try values.decodeIfPresent(Set<UUID>.self, forKey: .deletedEntries) ?? []
     }
 }

@@ -41,6 +41,10 @@ enum TrailTypography {
     static let toolbar = fixed(13, face: .medium)
     static let exportTitle = fixed(journalTitleSize, face: .medium)
     static let exportQuestion = fixed(16)
+    static let boardTitle = fixed(17, face: .medium)
+    static let boardBody = fixed(13)
+    static let boardCaption = fixed(10, face: .medium)
+    static let threadExplanation = fixed(12)
 
     #if os(iOS)
     static func native(_ size: CGFloat, face: TrailFontFace = .regular) -> UIFont {
@@ -67,6 +71,11 @@ enum TrailPalette {
     static let success = Color(red: 0.16, green: 0.43, blue: 0.27)
     static let confirmedThread = Color(red: 0.78, green: 0.12, blue: 0.16)
     static let suggestedThread = Color(red: 0.96, green: 0.72, blue: 0.08)
+    static let boardCork = Color(red: 0.66, green: 0.51, blue: 0.34)
+    static let boardCorkLight = Color(red: 0.79, green: 0.66, blue: 0.47)
+    static let boardPaper = Color(red: 0.98, green: 0.95, blue: 0.85)
+    static let boardPhotoPaper = Color(red: 0.99, green: 0.98, blue: 0.93)
+    static let boardShadow = Color(red: 0.19, green: 0.12, blue: 0.07)
     static let onAccent = Color.white
     static let selectionOpacity = 0.12
     static let ruleOpacity = 0.22
@@ -97,6 +106,15 @@ enum TrailPalette {
 }
 
 enum TrailLayout {
+    static let evidenceCardWidth: CGFloat = 222
+    static let evidenceTextHeight: CGFloat = 212
+    static let evidencePhotoHeight: CGFloat = 262
+    static let evidenceSpacing: CGFloat = 430
+    static let evidencePadding: CGFloat = 80
+    static let evidenceLabelWidth: CGFloat = 320
+    static let evidenceInspectorWidth: CGFloat = 310
+    static let evidenceMinimumZoom: CGFloat = 0.12
+    static let evidenceMaximumZoom: CGFloat = 1.8
     static let panelRadius: CGFloat = 12
     static let panelPadding: CGFloat = 16
     static let contentMaxWidth: CGFloat = 560
@@ -105,11 +123,6 @@ enum TrailLayout {
     static let sidebarMinWidth: CGFloat = 240
     static let sidebarIdealWidth: CGFloat = 280
     static let sidebarMaxWidth: CGFloat = 360
-    static let threadCardWidth: CGFloat = 224
-    static let threadCardHeight: CGFloat = 176
-    static let threadSpan: CGFloat = 560
-    static let threadRowHeight: CGFloat = 200
-    static let threadBoardPadding: CGFloat = 32
     // Paper coordinates are shared by editing, placed images and PDF export.
     static let pageWidth: CGFloat = 600
     static let minimumPageHeight: CGFloat = 740

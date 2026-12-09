@@ -315,7 +315,7 @@ struct JournalView: View {
                     selected = id
                 }
                 #if os(macOS)
-                .frame(minWidth: 720, idealWidth: 1120, minHeight: 560, idealHeight: 740)
+                .frame(minWidth: 800, idealWidth: 1360, minHeight: 600, idealHeight: 900)
                 #endif
             }
         }

@@ -16,9 +16,11 @@ With full Xcode installed:
 ./Scripts/check.sh
 ```
 
-This builds Release for Mac and iPhone/iPad Simulator, then runs the production, thread, storage and export checks. Tests use temporary journals, injected encryption keys and fake cloud services. They do not change a real journal or connect an account. The export checks generate local test keys and exercise a localhost authorization callback.
+This builds Release for Mac and iPhone/iPad Simulator, then runs the production, evidence-board, thread, storage and export checks. Tests use temporary journals, injected encryption keys and fake cloud services. They do not change a real journal or connect an account. The export checks generate local test keys and exercise a localhost authorization callback.
 
-For visual checks, compile `Tests/JournalProductionChecks.swift` with the app sources and `-D EXPORT_CHECK`, then run the resulting binary with `--render /absolute/output/directory`. It renders the library, compact home screen, thread board, group manager, ChatGPT settings and wide/compact editors using fixture notes.
+For the full visual web, compile `Tests/JournalBoardChecks.swift` with `-D EXPORT_CHECK` and run it with `--render /absolute/output/directory`. It uses eight fictional fixture notes, example images and cross-connections. The user-provided style-reference image is not an app asset.
+
+For the remaining visual checks, compile `Tests/JournalProductionChecks.swift` with the app sources and `-D EXPORT_CHECK`, then run the resulting binary with `--render /absolute/output/directory`. It renders the library, compact home screen, thread board, group manager, ChatGPT settings and wide/compact editors using fixture notes.
 
 Regenerate the icon with `swift Scripts/generate-app-icon.swift`. The iOS icon has no alpha channel. The Mac icon includes its own rounded silhouette and transparency.
 
