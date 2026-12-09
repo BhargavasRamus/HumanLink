@@ -3,6 +3,7 @@
 A private SwiftUI field journal with encrypted local storage, optional encrypted iCloud sync, and optional ChatGPT features. No third-party packages or telemetry. Writing works without an account. ChatGPT features send text to OpenAI only when requested or when automatic grouping is enabled.
 
 - Capture a field note with a title and a question.
+- The writing desk pairs a subtle linen background with ivory paper, a colored journal-cover edge and lighter ruling. A floating native glass toolbar uses a segmented Write/Type switch; older systems use a material toolbar.
 - Editing uses one compact icon toolbar. Open the note title/document icon for title, question and group. Pen settings open a small palette; typing shows the paragraph-style menu. Selecting a note hides the library to give the page more space. Use the sidebar icon in the window toolbar to return to notes and groups. Narrow screens use icons with accessible labels and 44-point touch targets.
 - Handwrite on a lined page with Apple Pencil or touch on iPad/iPhone; use the mouse or trackpad on Mac.
 - Choose Pen, Pencil or Highlighter, six ink colors, and stroke thickness. iPhone/iPad also offer Apple Tools with the native drawing palette, eraser and selection tools.
@@ -40,7 +41,9 @@ For the full Release build and regression checks, run `./Scripts/check.sh`. See 
 
 ## Storage and privacy
 
-Open **Storage & Privacy** in the library to enable sync or check its status. Sync is off by default. Notes save locally before any network request. Once synced, notes edited or opened in the last 30 days remain available offline; older notes retain a small encrypted index entry and download when opened. Unsynced changes and the open note are never evicted. With sync disabled, all existing offline content is retained. Pausing sync keeps the existing iCloud copies.
+Open **Storage & Privacy** in the library to enable sync or check its status. Sync is off by default. Notes save locally before any network request. Every downloaded note keeps a full encrypted copy on this device, including older notes, images and ink. Previous versions' cloud-only notes download automatically during sync when still available. Pausing sync keeps both local and existing iCloud copies.
+
+Deleting records or all HumanTrail data directly from iCloud pauses sync and preserves downloaded local notes, groups and connections. In **Storage & Privacy > iCloud recovery**, choose **Restore iCloud from This Device** and confirm to recreate encrypted iCloud copies in the same Apple Account and resume sync. Recovery survives app restarts and detects missing records after an expired change token. Restoration merges readable existing cloud edits using the normal conflict protections. Notes never downloaded to this device cannot be recovered here; use another device that still has the content. Deleting the app/local data or losing the local encryption key also removes this recovery source. Intentional Delete Note actions inside HumanTrail continue to sync as deletion markers.
 
 `JournalVault.swift` encrypts the local archive with AES-256-GCM and a device-only, unlocked-device Keychain key. Images, handwriting, typed text, group names and the index are inside the encrypted archive. On iPhone/iPad, files also use complete Data Protection, and the journal is covered while inactive to avoid readable app-switcher previews. Local files use owner-only permissions and are excluded from device backups. With sync off, the device holds the only copy. The app fails closed if keys are missing or locked; it never replaces a missing key while opening existing ciphertext.
 
@@ -80,6 +83,7 @@ env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXP
 9. Add two named groups, assign notes and switch group filters. New Note should remain visible and create a note in the current group.
 10. Check wide and narrow editor windows: controls stay in one row, the title and question stay tucked away, and pen settings and note details dismiss back to the page.
 11. Create a disposable note with text, images, ink and a thread. Cancel Delete Note once, then confirm deletion from Note Details or the library. Reopen the app and verify it stays gone; delete the last note and create a new one. With two signed devices, delete while the other device is offline, then reconnect and verify the old note and its threads do not return.
+12. With disposable data in a signed test build, sync notes containing text, images, ink, groups and threads. Delete a record and then the whole HumanTrail zone directly in iCloud. Sync should pause while all downloaded local content remains readable after restart. Confirm Storage & Privacy > Restore iCloud from This Device, then check the recreated content on a second device. Also verify recovery refuses a different Apple Account.
 
 ## ChatGPT subscription grouping
 

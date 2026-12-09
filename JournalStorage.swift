@@ -38,7 +38,8 @@ import CloudKit
             isReady = true
             issue = nil
             publish()
-            syncMessage = syncEnabled ? "Changes save locally first. Waiting to sync." : syncMessage
+            syncMessage = cloudRecoveryNeeded ? Self.cloudRecoveryMessage :
+                (syncEnabled ? "Changes save locally first. Waiting to sync." : syncMessage)
         } catch {
             issue = "The journal could not be opened. Existing files were left untouched. \(error.localizedDescription)"
         }
@@ -49,7 +50,7 @@ import CloudKit
         groups = state.archive.groups
         threads = state.archive.threads
         boardPlacements = state.boardPlacements
-        syncEnabled = state.syncEnabled
+        syncEnabled = state.syncEnabled && !state.cloudRecoveryNeeded
         lastSync = state.lastSync
     }
     private func captureEdits() throws {
@@ -114,6 +115,49 @@ import CloudKit
     }
     func isCloudOnly(_ id: UUID) -> Bool { state.cloudOnly.contains(id) }
     var offlineCount: Int { entries.count - state.cloudOnly.count }
+    var cloudRecoveryNeeded: Bool { isReady && state.cloudRecoveryNeeded }
+    var canRestoreCloud: Bool { isReady && state.account != nil && state.cloudKeyID != nil }
+    private static let cloudRecoveryMessage = "Data was removed directly from iCloud. Sync is paused; downloaded notes remain encrypted on this device. Use Restore iCloud from This Device in Storage & Privacy to upload them again."
+
+    private func requireCloudRecovery() {
+        generation = UUID()
+        scheduledSync?.cancel()
+        state.syncEnabled = false
+        state.cloudRecoveryNeeded = true
+        do { try captureEdits(); try persist() }
+        catch {
+            hasPendingSave = true
+            issue = "The recovery status could not be saved. \(error.localizedDescription)"
+        }
+        publish()
+        syncMessage = Self.cloudRecoveryMessage
+    }
+
+    func restoreCloudFromDevice() async {
+        guard canRestoreCloud, !syncing else { return }
+        syncing = true
+        let expected = generation
+        do {
+            try captureEdits()
+            try persist()
+            let service = try transport()
+            try await verify(service, generation: expected)
+            try await service.prepare()
+            try await verify(service, generation: expected)
+            // Reupload every locally available record, including groups, connections
+            // and deletion markers. Index stubs never become replacement note bodies.
+            try captureEdits()
+            try commit { $0.prepareCloudRestore() }
+        } catch {
+            if expected == generation {
+                syncMessage = "iCloud could not be restored. \(error.localizedDescription) Downloaded notes remain on this device."
+            }
+            syncing = false
+            return
+        }
+        syncing = false
+        await sync()
+    }
 
     func deleteEntry(_ id: UUID) {
         guard isReady, entries.contains(where: { $0.id == id }) else { return }
@@ -148,6 +192,7 @@ import CloudKit
 
     func enableSync() async {
         guard isReady, !syncing else { return }
+        guard !cloudRecoveryNeeded else { syncMessage = Self.cloudRecoveryMessage; return }
         syncing = true
         let expected = generation
         do {
@@ -184,7 +229,7 @@ import CloudKit
         scheduledSync?.cancel()
         state.syncEnabled = false
         syncEnabled = false
-        syncMessage = "Sync is paused. Existing iCloud copies remain; recent notes stay available offline."
+        syncMessage = cloudRecoveryNeeded ? Self.cloudRecoveryMessage : "Sync is paused. Existing iCloud copies and downloaded local notes remain."
         save()
     }
     func accountChanged() {
@@ -193,7 +238,7 @@ import CloudKit
     }
 
     func sync() async {
-        guard isReady, state.syncEnabled, !syncing else { return }
+        guard isReady, state.syncEnabled, !state.cloudRecoveryNeeded, !syncing else { return }
         syncing = true
         defer { syncing = false }
         let expected = generation
@@ -203,6 +248,8 @@ import CloudKit
             let service = try transport()
             try await verify(service, generation: expected)
             syncMessage = "Syncing encrypted notes…"
+            var fullReload = state.changeToken == nil
+            var observedNames: Set<String> = []
             var more = true
             while more {
                 let page: JournalCloudPage
@@ -211,27 +258,36 @@ import CloudKit
                     guard state.changeToken != nil else { throw error }
                     try captureEdits()
                     try commit { $0.changeToken = nil }
+                    fullReload = true
+                    observedNames = []
                     continue
                 }
                 try await verify(service, generation: expected)
+                observedNames.formUnion(page.records.map { $0.recordID.recordName })
                 // Decode the entire page first. A missing key must not advance the change token.
                 let payloads = try page.records.map(decode)
                 try captureEdits()
                 try commit { state in
                     for payload in payloads { try state.merge(payload) }
-                    // HumanTrail uses encrypted deletion markers. Preserve cached
-                    // content if a CloudKit record is removed outside the app.
+                    // Only encrypted in-app deletion markers remove local content.
+                    // A raw CloudKit deletion requires an explicit recovery decision.
                     for deleted in page.deletions {
-                        if let payload = state.payload(name: deleted.recordName) {
-                            state.stamps[payload.name]?.pending = true
-                            state.stamps[payload.name]?.baseRevision = nil
-                        } else if state.stamps[deleted.recordName] != nil {
-                            throw JournalStorageError.problem("A cloud-only note was removed from iCloud outside HumanTrail. The local index was kept; restore the cloud data before syncing.")
+                        if state.stamps[deleted.recordName] != nil {
+                            state.cloudRecoveryNeeded = true
+                            state.syncEnabled = false
                         }
                     }
                     state.changeToken = page.token
                 }
+                if state.cloudRecoveryNeeded { requireCloudRecovery(); return }
                 more = page.moreComing
+            }
+
+            // A reset change token produces a full listing without older deletion
+            // events. Detect previously synced records missing from that listing.
+            if fullReload, state.stamps.contains(where: { $0.value.baseRevision != nil && !observedNames.contains($0.key) }) {
+                requireCloudRecovery()
+                return
             }
 
             // Include conflict copies created during merging. Edits made during network waits stay pending.
@@ -242,6 +298,10 @@ import CloudKit
                 let existing = try await service.fetch(name)
                 try await verify(service, generation: expected)
                 try captureEdits()
+                if existing == nil, state.stamps[name]?.baseRevision != nil {
+                    requireCloudRecovery()
+                    return
+                }
                 if let existing {
                     let remote = try decode(existing)
                     try commit { try $0.merge(remote) }
@@ -277,10 +337,9 @@ import CloudKit
                 }
             }
             try captureEdits()
-            var verifiedIDs: Set<UUID> = []
-            // A change-token reset may hide an older external deletion. Recheck the server copy
-            // immediately before eviction so an old acknowledgement alone can never remove the last copy.
-            for id in state.cacheCandidates(keeping: openID) {
+            // Migrate older journals that retained only an index after 30 days.
+            // Full downloaded notes are now retained indefinitely for recovery.
+            for id in state.cloudOnly.sorted(by: { $0.uuidString < $1.uuidString }) {
                 let name = "entry.\(id.uuidString)"
                 try await verify(service, generation: expected)
                 let record = try await service.fetch(name)
@@ -288,23 +347,22 @@ import CloudKit
                 try captureEdits()
                 if let record {
                     let remote = try decode(record)
-                    try commit { try $0.merge(remote) }
-                    verifiedIDs.insert(id)
-                } else {
-                    try commit {
-                        $0.stamps[name]?.pending = true
-                        $0.stamps[name]?.baseRevision = nil
-                    }
+                    try commit { try $0.merge(remote, forceDownload: true) }
                 }
             }
             try commit {
                 $0.lastSync = Date()
-                $0.trimCache(keeping: openID, verifiedIDs: verifiedIDs)
             }
             let waiting = state.stamps.values.contains(where: \.pending)
             if conflicted { syncMessage = "Both edits are safe. Remaining changes will sync on the next pass." }
             else if waiting { syncMessage = "Changes are saved locally. Remaining changes will sync on the next pass." }
-            else { syncMessage = "Up to date. The last 30 days and notes you opened recently are available offline." }
+            else if !state.cloudOnly.isEmpty {
+                syncMessage = "Downloaded notes are protected on this device. \(state.cloudOnly.count) older notes could not be downloaded; their index entries were kept. Try syncing a device that still has those notes."
+            }
+            else { syncMessage = "Up to date. All notes have an encrypted copy on this device for offline use and iCloud recovery." }
+        } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
+            guard expected == generation else { return }
+            requireCloudRecovery()
         } catch is CancellationError {
             syncMessage = "Sync paused. Changes remain on this device."
         } catch {
@@ -360,6 +418,7 @@ import CloudKit
 struct JournalStorageSettings: View {
     @ObservedObject var journal: Journal
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmingCloudRestore = false
     var body: some View {
         NavigationStack {
             Form {
@@ -370,9 +429,9 @@ struct JournalStorageSettings: View {
                     }
                 }
                 Section("On this device") {
-                    Text("The last 30 days, recently opened notes, and unsynced changes stay available offline.")
+                    Text("Downloaded notes keep a full encrypted copy on this device, including text, images and ink.")
                     Text("\(journal.offlineCount) of \(journal.entries.count) notes available offline")
-                    Text("Older notes remain in your index and download when opened. Notes are only removed from the offline cache after a successful encrypted sync.")
+                    Text("Sync does not remove older local notes. Older cloud-only notes from previous versions download during sync when they are still available in iCloud.")
                         .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
                 }
                 Section("iCloud sync") {
@@ -384,12 +443,23 @@ struct JournalStorageSettings: View {
                     if journal.syncEnabled {
                         Button("Sync Now") { Task { await journal.sync() } }.disabled(journal.syncing)
                         Button("Pause Sync") { journal.pauseSync() }
-                    } else {
+                    } else if !journal.cloudRecoveryNeeded {
                         Button("Enable Encrypted iCloud Sync") { Task { await journal.enableSync() } }
                             .disabled(journal.syncing || AppRuntime.isLocalTesting)
                     }
                     Text("Use the same Apple Account and enable iCloud Passwords & Keychain on each device. Enabling sync uploads your journal, including images and handwriting, to your private iCloud database.")
                         .font(TrailTypography.footnote)
+                }
+                if journal.canRestoreCloud {
+                    Section("iCloud recovery") {
+                        Text("If notes are deleted directly from iCloud, your downloaded copies stay on this device. Restore uploads them, their groups and their connections to the same Apple Account.")
+                            .font(TrailTypography.footnote)
+                        Button("Restore iCloud from This Device", systemImage: "icloud.and.arrow.up") {
+                            confirmingCloudRestore = true
+                        }.disabled(journal.syncing)
+                        Text("Notes that were never downloaded cannot be recovered from this device. Keep this app and its local data until recovery is complete.")
+                            .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
+                    }
                 }
                 Section("Privacy") {
                     Text("Journal content is encrypted on your device before local storage or iCloud upload. Sync keys travel through iCloud Keychain. HumanTrail has no journal server, analytics or public sharing.")
@@ -402,6 +472,13 @@ struct JournalStorageSettings: View {
             .formStyle(.grouped)
             .navigationTitle("Storage & Privacy")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
-        }.trailDialog()
+        }
+        .alert("Restore iCloud from this device?", isPresented: $confirmingCloudRestore) {
+            Button("Restore iCloud") { Task { await journal.restoreCloudFromDevice() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Upload \(journal.offlineCount) locally available notes, groups and connections to your iCloud journal and resume sync. Existing readable iCloud edits will be merged. Notes missing from this device cannot be restored here.")
+        }
+        .trailDialog()
     }
 }

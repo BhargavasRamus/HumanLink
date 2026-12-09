@@ -21,6 +21,11 @@ final class TestJournalKeys: JournalKeyStore {
     var identity = "test-account"
     var blobs: [String: Data] = [:]
     var failChanges = false
+    var zoneError: CKError.Code?
+    var expiredToken = false
+    var deletedRecords: [CKRecord.ID] = []
+    var prepareCount = 0
+    var failPrepare = false
     var beforeChanges: (() -> Void)?
     var beforeSave: (() -> Void)?
     var accountReads = 0
@@ -32,12 +37,19 @@ final class TestJournalKeys: JournalKeyStore {
         if accountReads == changeAccountOnRead { identity = "other-account" }
         return identity
     }
-    func prepare() async throws {}
+    func prepare() async throws {
+        prepareCount += 1
+        if failPrepare { throw JournalStorageError.problem("Recovery is offline") }
+        zoneError = nil
+    }
     func changes(since: Data?) async throws -> JournalCloudPage {
         beforeChanges?()
         beforeChanges = nil
         if failChanges { throw JournalStorageError.problem("Offline") }
-        return JournalCloudPage(records: try blobs.keys.sorted().map(record), token: Data([1]), moreComing: false)
+        if let zoneError { throw CKError(zoneError) }
+        if expiredToken, since != nil { expiredToken = false; throw CKError(.changeTokenExpired) }
+        return JournalCloudPage(records: try blobs.keys.sorted().map(record), token: Data([1]), moreComing: false,
+                                deletions: deletedRecords)
     }
     func record(_ name: String) throws -> CKRecord {
         let url = directory.appendingPathComponent(UUID().uuidString)
@@ -137,23 +149,15 @@ final class TestJournalKeys: JournalKeyStore {
         inFlight.acknowledge(sent)
         try check(inFlight.stamps[name]!.pending && inFlight.stamps[name]!.baseRevision == sent.revision)
 
-        // Recent-only caching never evicts unsynced, selected, or recently opened notes.
+        // Older releases kept only an index for older notes. Migration must never
+        // mistake that summary for a full note or upload it over the original.
         var cache = JournalVaultState(archive: archive)
         try cache.reconcile(now: oldDate)
         cache.syncEnabled = true
-        cache.trimCache(verifiedIDs: [note.id])
-        try check(cache.cloudOnly.isEmpty, "Unsynced content must stay offline")
         cache.acknowledge(cache.payload(name: name)!)
-        cache.trimCache(keeping: note.id, verifiedIDs: [note.id])
-        try check(cache.cloudOnly.isEmpty)
-        cache.lastOpened[note.id] = Date()
-        cache.trimCache(verifiedIDs: [note.id])
-        try check(cache.cloudOnly.isEmpty)
-        cache.lastOpened[note.id] = oldDate
-        cache.trimCache(verifiedIDs: [])
-        try check(cache.cloudOnly.isEmpty, "An old sync acknowledgement without a verified server copy cannot evict content")
-        cache.trimCache(verifiedIDs: [note.id])
-        try check(cache.cloudOnly.contains(note.id))
+        var summary = Entry(); summary.id = note.id; summary.title = note.title; summary.groupID = note.groupID
+        cache.archive.entries = [summary]
+        cache.cloudOnly.insert(note.id)
         try check(cache.archive.entries[0].bodyText.isEmpty && cache.archive.entries[0].images.isEmpty && cache.archive.entries[0].ink.isEmpty)
         try check(cache.archive.entries[0].title == note.title, "An encrypted index remains for discovery")
         let digestBefore = cache.stamps[name]!.digest
@@ -227,7 +231,8 @@ final class TestJournalKeys: JournalKeyStore {
         try check(Journal(directory: deletingDir, keys: keys).entries.isEmpty)
         deleting.pauseSync(); stale.pauseSync()
 
-        // A full zone reload can omit a note deleted outside the app. Keep the local copy for reupload.
+        // A full zone reload can omit a note deleted outside the app. Keep the
+        // entire local copy and pause until the owner chooses to restore iCloud.
         let missingCloud = TestJournalCloud(directory: root.appendingPathComponent("missing-cloud"))
         let missingDir = root.appendingPathComponent("missing-server-copy")
         let missingVault = JournalVault(directory: missingDir, cipher: cipher)
@@ -246,10 +251,25 @@ final class TestJournalKeys: JournalKeyStore {
         let missingJournal = Journal(directory: missingDir, keys: keys, cloud: missingCloud)
         await missingJournal.sync()
         try check(!missingJournal.isCloudOnly(note.id) && missingJournal.entries[0].bodyText == note.bodyText)
-        try check((try missingVault.load()).stamps[name]!.pending)
+        try check(missingJournal.cloudRecoveryNeeded && !missingJournal.syncEnabled && missingCloud.blobs.isEmpty)
+        let recoveryRestart = Journal(directory: missingDir, keys: keys, cloud: missingCloud)
+        try check(recoveryRestart.cloudRecoveryNeeded && !recoveryRestart.syncEnabled)
+        await recoveryRestart.enableSync()
+        try check(!recoveryRestart.syncEnabled && missingCloud.blobs.isEmpty, "Enable Sync must not bypass recovery confirmation")
+        missingCloud.failPrepare = true
+        await missingJournal.restoreCloudFromDevice()
+        try check(missingJournal.cloudRecoveryNeeded && !missingJournal.syncEnabled && missingCloud.blobs.isEmpty)
+        try check(missingJournal.entries[0].bodyText == note.bodyText)
+        missingCloud.failPrepare = false
+        await missingJournal.restoreCloudFromDevice()
+        try check(missingJournal.syncEnabled && !missingJournal.cloudRecoveryNeeded && missingCloud.blobs[name] != nil)
+        let recovered = try JSONDecoder().decode(JournalSyncPayload.self,
+            from: cipher.open(missingCloud.blobs[name]!, cloud: true, context: name))
+        try check(recovered.entry?.bodyText == note.bodyText && recovered.entry?.images.count == note.images.count && recovered.entry?.ink == note.ink)
         missingJournal.pauseSync()
 
-        // Exercise the controller through encryption, upload, eviction, download and offline failures.
+        // Full local copies survive sync regardless of age. Older index-only
+        // journals download complete bodies automatically, without opening notes.
         let cloud = TestJournalCloud(directory: root.appendingPathComponent("fake-cloud"))
         let controllerDir = root.appendingPathComponent("controller")
         let controllerVault = JournalVault(directory: controllerDir, cipher: cipher)
@@ -263,9 +283,18 @@ final class TestJournalKeys: JournalKeyStore {
         try controllerVault.save(seed)
         let journal = Journal(directory: controllerDir, keys: keys, cloud: cloud)
         await journal.sync()
-        try check(journal.isCloudOnly(note.id), journal.syncMessage)
+        try check(!journal.isCloudOnly(note.id) && journal.entries[0].bodyText == note.bodyText, journal.syncMessage)
         try check(cloud.blobs[name] != nil)
         try check(!String(decoding: cloud.blobs[name]!, as: UTF8.self).contains("PRIVATE"))
+        var legacyCache = try controllerVault.load()
+        legacyCache.archive.entries = [summary]
+        legacyCache.cloudOnly.insert(note.id)
+        try controllerVault.save(legacyCache)
+        let migrating = Journal(directory: controllerDir, keys: keys, cloud: cloud)
+        await migrating.sync()
+        try check(!migrating.isCloudOnly(note.id) && migrating.entries[0].bodyText == note.bodyText)
+        try check(migrating.entries[0].images.count == note.images.count && migrating.entries[0].ink == note.ink)
+        migrating.pauseSync()
         await journal.openEntry(note.id)
         try check(!journal.isCloudOnly(note.id) && journal.entries[0].bodyText == note.bodyText)
         journal.entries[0].bodyText = "UNSENT LOCAL EDIT"
@@ -283,6 +312,49 @@ final class TestJournalKeys: JournalKeyStore {
         await journal.sync()
         try check(!(try controllerVault.load()).stamps[name]!.pending)
 
+        // Raw record deletions preserve notes, groups and graph on disk. Explicit
+        // restoration recreates the encrypted records without replacing newer edits.
+        journal.entries.append(other)
+        journal.threads = [thread]
+        journal.save()
+        await journal.sync()
+        let beforeCloudDeletion = try controllerVault.load()
+        cloud.blobs.removeAll()
+        cloud.deletedRecords = beforeCloudDeletion.stamps.keys.map {
+            CKRecord.ID(recordName: $0, zoneID: JournalCloudKit.zoneID)
+        }
+        await journal.sync()
+        try check(journal.cloudRecoveryNeeded && !journal.syncEnabled && cloud.blobs.isEmpty)
+        try check(journal.entries.contains { $0.bodyText == "EDIT DURING UPLOAD" } && journal.threads.count == 1)
+        let preservedDeletion = try controllerVault.load()
+        try check(preservedDeletion.archive.entries.count == 2 && preservedDeletion.archive.threads.count == 1)
+        cloud.deletedRecords = []
+        await journal.restoreCloudFromDevice()
+        try check(journal.syncEnabled && !journal.cloudRecoveryNeeded && journal.threads.count == 1)
+        try check(beforeCloudDeletion.stamps.keys.allSatisfy { cloud.blobs[$0] != nil })
+
+        // Settings can delete the whole zone. Both CloudKit error variants pause
+        // durably and require explicit recreation before uploading local copies.
+        for code in [CKError.Code.userDeletedZone, .zoneNotFound] {
+            cloud.blobs.removeAll()
+            cloud.zoneError = code
+            let prepareBefore = cloud.prepareCount
+            await journal.sync()
+            try check(journal.cloudRecoveryNeeded && !journal.syncEnabled && cloud.prepareCount == prepareBefore)
+            try check(journal.entries.count == 2 && journal.threads.count == 1)
+            await journal.restoreCloudFromDevice()
+            try check(journal.syncEnabled && !journal.cloudRecoveryNeeded && cloud.prepareCount == prepareBefore + 1)
+            try check(cloud.blobs[name] != nil && cloud.blobs["links"] != nil)
+        }
+
+        // An expired change token can hide older record deletions from the feed.
+        cloud.blobs.removeValue(forKey: name)
+        cloud.expiredToken = true
+        await journal.sync()
+        try check(journal.cloudRecoveryNeeded && !journal.syncEnabled && journal.entries.count == 2)
+        await journal.restoreCloudFromDevice()
+        try check(journal.syncEnabled && cloud.blobs[name] != nil)
+
         // Account switching must not upload cached private content to the new account.
         journal.entries[0].bodyText = "DO NOT UPLOAD TO OTHER ACCOUNT"
         journal.save()
@@ -294,6 +366,46 @@ final class TestJournalKeys: JournalKeyStore {
         journal.pauseSync()
         await journal.enableSync()
         try check(!journal.syncEnabled && cloud.blobs == beforeSwitch)
+        await journal.restoreCloudFromDevice()
+        try check(!journal.syncEnabled && cloud.blobs == beforeSwitch, "Recovery must not upload to a different Apple Account")
+
+        // A readable edit that arrives before restoration keeps both full versions.
+        let mergeCloud = TestJournalCloud(directory: root.appendingPathComponent("recovery-merge-cloud"))
+        let mergeDir = root.appendingPathComponent("recovery-merge-device")
+        let merging = Journal(directory: mergeDir, keys: keys, cloud: mergeCloud)
+        merging.entries = [note]
+        merging.save()
+        await merging.enableSync()
+        mergeCloud.blobs.removeAll()
+        mergeCloud.zoneError = .userDeletedZone
+        await merging.sync()
+        var newer = note; newer.bodyText = "REMOTE EDIT DURING RECOVERY"
+        let mergeVault = JournalVault(directory: mergeDir, cipher: cipher)
+        let mergeKeyID = try mergeVault.load().cloudKeyID!
+        mergeCloud.blobs[name] = try cipher.seal(JSONEncoder().encode(JournalSyncPayload(entry: newer)),
+                                                keyID: mergeKeyID, cloud: true, context: name)
+        await merging.restoreCloudFromDevice()
+        try check(merging.entries.contains { $0.bodyText == newer.bodyText } && merging.entries.contains { $0.bodyText == note.bodyText })
+        try check(merging.entries.allSatisfy { $0.images.count == note.images.count && $0.ink == note.ink })
+        merging.pauseSync()
+
+        // A legacy index whose cloud body is already gone stays an index. Recovery
+        // must never upload an empty note or claim the missing content is protected.
+        let indexCloud = TestJournalCloud(directory: root.appendingPathComponent("missing-index-cloud"))
+        let indexDir = root.appendingPathComponent("missing-index-device")
+        let indexVault = JournalVault(directory: indexDir, cipher: cipher)
+        _ = try indexVault.load()
+        var indexSeed = cache
+        indexSeed.account = indexCloud.identity
+        indexSeed.cloudKeyID = mergeKeyID
+        indexSeed.cloudRecoveryNeeded = true
+        indexSeed.syncEnabled = false
+        try indexVault.save(indexSeed)
+        let indexJournal = Journal(directory: indexDir, keys: keys, cloud: indexCloud)
+        await indexJournal.restoreCloudFromDevice()
+        try check(indexJournal.isCloudOnly(note.id) && indexCloud.blobs[name] == nil)
+        try check(indexJournal.entries[0].title == note.title && indexJournal.syncMessage.contains("1 older notes"))
+        indexJournal.pauseSync()
 
         // Missing sync keys do not advance the download cursor or replace local data.
         cloud.identity = "test-account"
@@ -313,7 +425,7 @@ final class TestJournalKeys: JournalKeyStore {
         try check(locked.entries.isEmpty && locked.issue != nil)
         locked.save()
         try check(try Data(contentsOf: encryptedURL) == lockedBytes)
-        print("Storage checks passed: authenticated encryption, safe migration, conflict recovery, 30-day cache, upload/download, in-flight edits, account isolation and missing/locked keys.")
+        print("Storage checks passed: authenticated encryption, safe migration, permanent offline copies, direct iCloud deletion/zone recovery, expired-token recovery, upload/download, in-flight edits, account isolation and missing/locked keys.")
     }
 
     static func check(_ condition: @autoclosure () throws -> Bool, _ message: String = "Storage check failed",

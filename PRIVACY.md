@@ -14,6 +14,8 @@ Sync is off on first use. Enabling it uploads encrypted notes, groups and thread
 
 Apple operates the iCloud service and can see service metadata, including record sizes and sync times. Use the same Apple Account and enable iCloud Passwords & Keychain on each device. Pausing sync stops future synchronization and keeps existing iCloud copies. Use your device's iCloud storage controls to manage those copies.
 
+Downloaded notes retain complete encrypted local copies, including older notes. Deleting HumanTrail data directly from iCloud pauses sync without erasing those local copies. Restore iCloud from This Device requires confirmation and uploads locally available notes, groups and connections back to the same Apple Account. Content never downloaded to a device cannot be restored from that device. Deleting a note inside HumanTrail still removes it from the journal and syncs that deletion to other devices.
+
 ## Optional ChatGPT features
 
 On Mac, you can connect an eligible ChatGPT account and explicitly request grouping or thread suggestions. Automatic grouping is a separate setting and runs only when enabled.

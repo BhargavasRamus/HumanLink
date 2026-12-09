@@ -102,6 +102,8 @@ Manual and approved threads are solid red, while pending suggestions are dashed 
 
 Library search stays local. A failed save exposes a retry action, and a journal that could not be opened exposes a recovery action in both the library and detail pane. On iPhone/iPad, the inactive-scene privacy cover applies to the journal, thread board, dialogs and note details. AI grouping pauses while the scene is inactive.
 
+Storage & Privacy shows the number of full local note copies and an iCloud recovery section. Direct iCloud record or zone deletion pauses sync and preserves downloaded notes. Restore iCloud from This Device confirms the upload count before rebuilding cloud copies and resuming sync. Explain that notes never downloaded cannot be restored from this device. Keep recovery controls outside the editor toolbar.
+
 - Keep frequent actions in the toolbar. Put metadata and detailed settings in anchored popovers.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
 - Highlight only the active input/tool state. Use the selected ink color on the pen control as a preview.

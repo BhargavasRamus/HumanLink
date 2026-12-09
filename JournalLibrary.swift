@@ -153,6 +153,14 @@ struct JournalLibrary: View {
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 JournalSaveStatus(journal: journal)
+                if journal.cloudRecoveryNeeded {
+                    Button(action: showStorage) {
+                        Label("iCloud data needs recovery", systemImage: "exclamationmark.icloud")
+                            .font(TrailTypography.caption).foregroundStyle(TrailPalette.error)
+                            .frame(minHeight: TrailLayout.touchTarget)
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("iCloud data needs recovery. Open Storage & Privacy to restore.")
+                }
                 if AppRuntime.isLocalTesting {
                     Text("Local test build · iCloud off").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
                 }

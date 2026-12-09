@@ -159,6 +159,7 @@ struct JournalVaultState: Codable {
     var lastSync: Date?
     var legacyCleanupPending = false
     var linkRevisions: [UUID: JournalLinkRevision] = [:]
+    var cloudRecoveryNeeded = false
     var boardPlacements: [UUID: BoardPlacement] = [:]
     var deletedEntries: Set<UUID> = []
 
@@ -324,28 +325,14 @@ struct JournalVaultState: Codable {
         try reconcileLinks(now: remote.modifiedAt)
     }
 
-    func cacheCandidates(now: Date = Date(), keeping: UUID? = nil) -> Set<UUID> {
-        guard syncEnabled else { return [] }
-        let cutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
-        return Set(archive.entries.compactMap { entry in
-            guard entry.id != keeping, !cloudOnly.contains(entry.id),
-                  let stamp = stamps["entry.\(entry.id.uuidString)"], !stamp.pending,
-                  max(stamp.modifiedAt, lastOpened[entry.id] ?? .distantPast) < cutoff else { return nil }
-            return entry.id
-        })
-    }
-    mutating func trimCache(now: Date = Date(), keeping: UUID? = nil, verifiedIDs: Set<UUID>) {
-        let candidates = cacheCandidates(now: now, keeping: keeping).intersection(verifiedIDs)
-        for index in archive.entries.indices {
-            let entry = archive.entries[index]
-            guard candidates.contains(entry.id) else { continue }
-            // Keep only an encrypted index entry. No body, images or ink remain in the local archive.
-            var summary = Entry()
-            summary.id = entry.id
-            summary.title = entry.title
-            summary.groupID = entry.groupID
-            archive.entries[index] = summary
-            cloudOnly.insert(entry.id)
+    mutating func prepareCloudRestore() {
+        changeToken = nil
+        cloudRecoveryNeeded = false
+        syncEnabled = true
+        let indexOnlyNames = Set(cloudOnly.map { "entry.\($0.uuidString)" })
+        for name in stamps.keys {
+            stamps[name]?.baseRevision = nil
+            stamps[name]?.pending = !indexOnlyNames.contains(name)
         }
     }
 }
@@ -353,6 +340,7 @@ struct JournalVaultState: Codable {
 extension JournalVaultState {
     private enum CodingKeys: String, CodingKey {
         case archive, stamps, cloudOnly, lastOpened, account, syncEnabled, cloudKeyID, changeToken, lastSync
+        case cloudRecoveryNeeded
         case legacyCleanupPending, linkRevisions, deletedEntries, boardPlacements
     }
     init(from decoder: Decoder) throws {
@@ -363,6 +351,7 @@ extension JournalVaultState {
         lastOpened = try values.decodeIfPresent([UUID: Date].self, forKey: .lastOpened) ?? [:]
         account = try values.decodeIfPresent(String.self, forKey: .account)
         syncEnabled = try values.decodeIfPresent(Bool.self, forKey: .syncEnabled) ?? false
+        cloudRecoveryNeeded = try values.decodeIfPresent(Bool.self, forKey: .cloudRecoveryNeeded) ?? false
         cloudKeyID = try values.decodeIfPresent(String.self, forKey: .cloudKeyID)
         changeToken = try values.decodeIfPresent(Data.self, forKey: .changeToken)
         lastSync = try values.decodeIfPresent(Date.self, forKey: .lastSync)
