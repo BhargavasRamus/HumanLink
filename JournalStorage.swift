@@ -468,7 +468,7 @@ struct JournalStorageSettings: View {
                     Text("Journal content is encrypted on your device before local storage or iCloud upload. Sync keys travel through iCloud Keychain. HumanTrail has no journal server, analytics or public sharing.")
                     Text("Apple can still see service metadata such as record sizes and sync times. Keep a device passcode and a recovery method for your Apple Account; HumanTrail cannot recover lost keys.")
                         .font(TrailTypography.footnote)
-                    Text("ChatGPT features are optional. Grouping sends the selected note's title, question, typed text and group names to OpenAI. Connection suggestions also send candidate notes' text. PDF exports are readable by anyone who can access the exported file.")
+                    Text("ChatGPT features are optional. Grouping sends the selected note's title, question, typed text and group names to OpenAI. Connection suggestions also send candidate notes' text. Journal Suggestions sends only the source excerpts you select, your focus and group names; sign-in does not import chat history. PDF exports are readable by anyone who can access the exported file.")
                         .font(TrailTypography.footnote)
                 }
             }

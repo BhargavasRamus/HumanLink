@@ -24,6 +24,10 @@ Grouping sends the current note's title, question, typed text and group names to
 
 The connection stores the account label, identifiers and authorization credentials in a device-only Keychain item. Existing file-based credentials are removed after their Keychain replacement is verified. Sign Out clears locally stored authorization tokens and attempts to revoke the remote session. If remote revocation cannot be confirmed, the app explains how to disconnect it in ChatGPT settings.
 
+Suggestions reads pasted text, selected UTF-8 text/Markdown files or an extracted ChatGPT `conversations.json` export on your device. Sign-in does not import ChatGPT history. Imported sources and locally available journal text are unselected until you choose them, except pasted text explicitly added with Use Pasted Text. Find Topics sends only the chosen excerpts (up to 12 sources and 36,000 total text characters), the optional focus and group names to OpenAI. Long sources contribute their most recent text. Images, handwriting, hidden system messages and abandoned conversation branches are excluded. The exact excerpts can be reviewed before sending.
+
+Imports and unaccepted drafts remain in memory for the Suggestions screen and are discarded when it closes. Requests stop on closing or deactivating the screen. Adding a reviewed draft stores its edited text, source titles and supporting quotes in the encrypted journal, with the same optional encrypted iCloud sync as other notes. Offline starter prompts do not contact OpenAI.
+
 You can keep using the journal without ChatGPT, disable automatic grouping, dismiss AI suggestions, or sign out. Manual and approved connections remain separate from pending suggestions.
 
 ## Exports and support

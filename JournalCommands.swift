@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum JournalSheet: String, Identifiable {
-    case groups, chatGPT, storage, threads
+    case groups, chatGPT, storage, threads, suggestions
     var id: String { rawValue }
 }
 
@@ -9,6 +9,7 @@ struct JournalWindowActions {
     let newNote: () -> Void
     let showThreads: () -> Void
     let showStorage: () -> Void
+    var showSuggestions: () -> Void = {}
 }
 
 private struct JournalActionsKey: FocusedValueKey { typealias Value = JournalWindowActions }
@@ -33,6 +34,8 @@ struct TrailCommands: Commands {
             #endif
         }
         CommandMenu("Journal") {
+            Button("Suggestions") { actions?.showSuggestions() }.keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(actions == nil)
             Button("Red Threads") { actions?.showThreads() }.keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(actions == nil)
             Button("Storage & Privacy") { actions?.showStorage() }.disabled(actions == nil)

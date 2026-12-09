@@ -161,6 +161,10 @@ enum TrailLayout {
     static let homeTitleTracking: CGFloat = -0.6
     static let dialogWidth: CGFloat = 500
     static let dialogHeight: CGFloat = 520
+    static let suggestionsWidth: CGFloat = 680
+    static let suggestionsHeight: CGFloat = 720
+    static let suggestionTextHeight: CGFloat = 120
+    static let suggestionDraftHeight: CGFloat = 240
     static let sidebarMinWidth: CGFloat = 240
     static let sidebarIdealWidth: CGFloat = 280
     static let sidebarMaxWidth: CGFloat = 360

@@ -237,7 +237,8 @@ struct JournalView: View {
             JournalLibrary(journal: journal, selected: $selected, scope: $scope, search: $search,
                            theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
                            showThreads: { sheet = .threads }, showChatGPT: { sheet = .chatGPT },
-                           showStorage: { sheet = .storage }, deleteNote: requestDeletion)
+                           showStorage: { sheet = .storage }, deleteNote: requestDeletion,
+                           showSuggestions: { sheet = .suggestions })
                 .navigationTitle("The Human Trail")
                 .navigationSplitViewColumnWidth(min: TrailLayout.sidebarMinWidth, ideal: TrailLayout.sidebarIdealWidth,
                                                 max: TrailLayout.sidebarMaxWidth)
@@ -265,7 +266,7 @@ struct JournalView: View {
             } else {
                 JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
                             theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads },
-                            deleteNote: requestDeletion)
+                            deleteNote: requestDeletion, showSuggestions: { sheet = .suggestions })
             }
         }
         .onChange(of: selected) { _, selection in
@@ -290,7 +291,8 @@ struct JournalView: View {
             Text("\(noteToDelete?.threadTitle ?? "This note"), its text, images, ink and connections will be permanently deleted. If iCloud sync is enabled, the deletion will sync to your other devices.")
         }
         .focusedSceneValue(\.journalActions, journal.isReady ? JournalWindowActions(
-            newNote: newNote, showThreads: { sheet = .threads }, showStorage: { sheet = .storage }) : nil)
+            newNote: newNote, showThreads: { sheet = .threads }, showStorage: { sheet = .storage },
+            showSuggestions: { sheet = .suggestions }) : nil)
         .onDisappear { journal.flushPendingChanges() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { journal.flushPendingChanges() } }
         #if os(macOS)
@@ -352,6 +354,12 @@ struct JournalView: View {
             case .groups: JournalGroupManager(journal: journal)
             case .chatGPT: ChatGPTSettings(connection: chatGPT, automatic: $autoGrouping)
             case .storage: JournalStorageSettings(journal: journal)
+            case .suggestions:
+                JournalSuggestionScreen(journal: journal, connection: chatGPT, automaticGrouping: $autoGrouping, theme: theme) { id in
+                    scope = .all
+                    search = ""
+                    selected = id
+                }
             case .threads:
                 ThreadBoard(journal: journal, chatGPT: chatGPT, automaticGrouping: $autoGrouping,
                             theme: theme, initialEntryID: selected) { id in

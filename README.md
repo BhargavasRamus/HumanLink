@@ -3,6 +3,7 @@
 A private SwiftUI field journal with encrypted local storage, optional encrypted iCloud sync, and optional ChatGPT features. No third-party packages or telemetry. Writing works without an account. ChatGPT features send text to OpenAI only when requested or when automatic grouping is enabled.
 
 - Capture a field note with a title and a question.
+- Open **Suggestions** from the library, the home card, or **Journal > Suggestions** on Mac (⇧⌘I). Turn selected conversations, reading, meeting notes and journal text into editable drafts, or use a starter prompt without an account.
 - The writing desk pairs a subtle linen background with ivory paper, a colored journal-cover edge and lighter ruling. A floating native glass toolbar uses a segmented Write/Type switch; older systems use a material toolbar.
 - Controls respond with brief press and hover feedback, with Reduce Motion support. iPhone/iPad provide light haptics for deliberate selections and completed actions. The library highlights the active collection, and the home screen keeps your latest pages in one quiet paper panel.
 - Editing uses one compact icon toolbar. Open the note title/document icon for title, question and group. Pen settings open a small palette; typing shows the paragraph-style menu. Selecting a note hides the library to give the page more space. Use the sidebar icon in the window toolbar to return to notes and groups. Narrow screens use icons with accessible labels and 44-point touch targets.
@@ -116,6 +117,25 @@ Thread links, review states and card positions are stored in the encrypted journ
 ```sh
 env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalThreadChecks.swift -o /tmp/humantrail-thread-checks
 /tmp/humantrail-thread-checks
+```
+
+## Suggestions and conversation imports
+
+Open **Suggestions**, paste text and choose **Use Pasted Text**, or choose **Import File**. Import supports UTF-8 TXT/Markdown and the extracted `conversations.json` file from a ChatGPT data export (not the ZIP). Signing in to ChatGPT does not import history. Conversation imports follow the active message branch, preserve User/Assistant attribution, and exclude system messages, image attachments and abandoned alternatives.
+
+Use **Choose Sources** to search imported material and locally available journal notes. Sources start unselected, except text you explicitly add with **Use Pasted Text**. Choose up to 12 sources; expand **Excerpt to send** to review the exact text. Each request uses up to 6,000 characters per source within a shared 36,000-character budget, favoring the most recent text of longer sources. File imports are limited to 50 MB and 2,000 conversations. Images and handwriting are excluded.
+
+Optionally enter a focus and choose **Find Topics**. This sends selected excerpts, the focus and existing group names to OpenAI through the existing ChatGPT connection. Up to six drafts include titles, questions, suggested groups, note text and supporting quotes. Unknown sources, quotes absent from the supplied excerpts, invalid groups and malformed responses reject the whole response without adding notes. An empty response invites different material.
+
+Choose **Review Draft** to edit its fields and group, check the excerpts, and **Add to Journal**. Supporting quotes and source titles are kept with the new note, which uses the existing encrypted save and optional iCloud sync flow. A failed local save exposes Retry Save; repeated confirmation does not duplicate a draft. **Open Added Note** returns to the paper. Dismiss individual drafts before requesting another set. Starter prompts provide structured, unanswered questions without inventing personal experiences.
+
+Imported material and unaccepted drafts remain in memory for this screen only and are discarded when it closes. Closing or deactivating the screen cancels generation; late responses cannot add drafts or notes. Import files are read locally and are never uploaded in full. The screen's privacy cover follows the other dialogs on iPhone/iPad.
+
+`Scripts/check.sh` includes `JournalSuggestionChecks` for import branches, malformed/oversized files, source budgets, quote and group validation, cancellation, encrypted saving and duplicate prevention. To render synthetic screens without a ChatGPT account or personal journal data:
+
+```sh
+env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalSuggestionChecks.swift -o /tmp/humantrail-suggestion-checks
+/tmp/humantrail-suggestion-checks --render /tmp/humantrail-suggestion-previews
 ```
 
 ## Goodnotes

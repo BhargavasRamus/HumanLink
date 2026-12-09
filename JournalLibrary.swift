@@ -55,6 +55,7 @@ struct JournalLibrary: View {
     let showChatGPT: () -> Void
     let showStorage: () -> Void
     let deleteNote: (UUID) -> Void
+    var showSuggestions: () -> Void = {}
 
     private var entries: [Entry] {
         Array(journal.entries.filter { scope.includes($0) && JournalSearch.matches($0, query: search, groups: journal.groups) }.reversed())
@@ -69,6 +70,9 @@ struct JournalLibrary: View {
                     Label("New Field Note", systemImage: "plus")
                         .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
                 }.buttonStyle(TrailButtonStyle(theme: theme, prominent: true)).disabled(!journal.isReady)
+                Button("Suggestions", systemImage: "sparkles", action: showSuggestions)
+                    .frame(maxWidth: .infinity).buttonStyle(TrailButtonStyle(theme: theme))
+                    .disabled(!journal.isReady).help("Find topics in conversations, notes and ideas")
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(TrailTheme.mutedInk)
                     TextField("Search notes", text: $search).textFieldStyle(.plain)
@@ -252,6 +256,7 @@ struct JournalHome: View {
     let openNote: (UUID) -> Void
     let showThreads: () -> Void
     let deleteNote: (UUID) -> Void
+    var showSuggestions: () -> Void = {}
     private var notes: [Entry] { entries.filter { scope.includes($0) && !$0.isBlank } }
     private var connectionCount: Int {
         let ids = Set(notes.map(\.id))
@@ -278,6 +283,18 @@ struct JournalHome: View {
                         VStack(alignment: .leading, spacing: TrailLayout.controlGap) { homeButtons }
                     }
                 }
+                Button(action: showSuggestions) {
+                    HStack(spacing: TrailLayout.homeRowSpacing) {
+                        Image(systemName: "sparkles").foregroundStyle(theme.accent)
+                        VStack(alignment: .leading, spacing: TrailLayout.toolbarSpacing) {
+                            Text("Suggestions for your next page").font(TrailTypography.headline)
+                            Text("Find your next page in a conversation, an idea, or something you learned.")
+                                .font(TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right").font(TrailTypography.caption).foregroundStyle(theme.accent)
+                    }.multilineTextAlignment(.leading).padding(TrailLayout.homeRowPadding).contentShape(Rectangle())
+                }.buttonStyle(TrailButtonStyle(theme: theme, row: true)).background { TrailPanel(theme: theme) }
+                    .accessibilityLabel("Suggestions. Find topics from conversations, notes and ideas.")
                 if !notes.isEmpty {
                     VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
                         HStack {
