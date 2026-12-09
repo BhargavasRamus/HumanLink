@@ -139,14 +139,15 @@ struct ThreadBoard: View {
     @ViewBuilder private var actions: some View {
         Button("New Thread", systemImage: "plus") { draft = ThreadDraft(source: focusedID, target: nil) }
             .buttonStyle(.borderedProminent).disabled(journal.entries.count < 2)
-        #if os(macOS)
-        Button(findingConnections ? "Finding…" : "AI Connections", systemImage: "sparkles") {
+        Button(findingConnections ? "Finding…" : "Find AI Connections", systemImage: "sparkles") {
             if chatGPT.ready { requestID = UUID() } else { showingChatGPT = true }
         }.buttonStyle(.bordered)
             .disabled(chatGPT.busy || findingConnections || focusedEntry == nil || focusedID.map(journal.isContentLoaded) == false || candidates.isEmpty)
             .help("Suggest connections from the selected thought. Review them in yellow before approving.")
         if findingConnections { ProgressView().controlSize(.small); Button("Cancel") { requestID = nil } }
-        #endif
+        Button("AI Provider", systemImage: "person.crop.circle.badge.checkmark") { showingChatGPT = true }
+            .buttonStyle(.bordered).disabled(chatGPT.busy)
+            .help(chatGPT.connectionSummary)
         Button("Follow the Story", systemImage: "text.alignleft") { showingStory.toggle() }.buttonStyle(.bordered)
         Menu {
             ForEach(entries) { entry in Button(entry.threadTitle) { focus(entry.id, center: true) } }

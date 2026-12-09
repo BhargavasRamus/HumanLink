@@ -186,7 +186,7 @@ struct JournalLibrary: View {
                 }
                 HStack {
                     Button(action: showChatGPT) {
-                        Label("ChatGPT", systemImage: "sparkles").frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
+                        Label("AI Connections", systemImage: "sparkles").frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
                     }
                     Spacer()
                     Button(action: showStorage) {

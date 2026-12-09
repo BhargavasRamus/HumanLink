@@ -156,7 +156,7 @@ enum JournalSuggestions {
     }
 
     static func parse(_ text: String, sources: [JournalSuggestionSource], groups: [JournalGroup]) throws -> [JournalSuggestionDraft] {
-        func invalid() -> Failure { .problem("ChatGPT returned suggestions that could not be verified. Your journal is unchanged. Try again with fewer sources.") }
+        func invalid() -> Failure { .problem("AI returned suggestions that could not be verified. Your journal is unchanged. Try again with fewer sources.") }
         guard text.utf8.count <= 32768, let data = text.data(using: .utf8),
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let drafts = object["suggestions"] as? [[String: Any]], drafts.count <= maximumDrafts else { throw invalid() }

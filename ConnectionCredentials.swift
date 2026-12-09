@@ -37,7 +37,7 @@ struct ConnectionKeychain: ConnectionCredentialStore {
         guard status == errSecSuccess else { throw unavailable() }
     }
     private func unavailable() -> CredentialStoreError {
-        .problem("The secure ChatGPT connection is unavailable. Unlock this device and try again.")
+        .problem("The secure AI connections are unavailable. Unlock this device and try again.")
     }
 }
 

@@ -6,7 +6,7 @@ HumanTrail is a private field journal. Writing and local search work without an 
 
 Titles, questions, typed text, images, handwriting, groups and thread explanations are stored in an encrypted journal on your device. Its encryption key is kept in the device's protected Keychain. Local search reads the journal on your device.
 
-HumanTrail requires device-owner authentication before opening the journal and locks when it leaves the foreground or after five minutes without interaction. Local storage keys require Keychain user presence in shipping builds. Locking cancels ChatGPT network tasks and clears displayed journal content. An explicitly initiated browser sign-in can finish while the journal remains locked; its cached credentials are cleared when that exchange finishes. If a final encrypted save fails, unsaved changes remain hidden in memory until the owner unlocks and retries the save.
+HumanTrail requires device-owner authentication before opening the journal and locks when it leaves the foreground or after five minutes without interaction. Local storage keys require Keychain user presence in shipping builds. Locking cancels AI provider network tasks and clears displayed journal content. An explicitly initiated browser sign-in can finish while the journal remains locked; its cached credentials are cleared when that exchange finishes. If a final encrypted save fails, unsaved changes remain hidden in memory until the owner unlocks and retries the save.
 
 Local journal files are excluded from device backups. With iCloud sync off, the device holds the only journal copy unless you export an independent encrypted recovery backup. PDF exports are readable files in the location you choose. HumanTrail cannot recover a journal if its encryption keys are lost.
 
@@ -26,22 +26,24 @@ Cloud key rotation requires a recently exported complete recovery backup. It re-
 
 The app uses individual encrypted note files and a bounded in-memory working set. Local search scans available offline notes without uploading queries. Older cloud-only summaries remain searchable by their cached title and preview; full text becomes available after downloading.
 
-## Optional ChatGPT features
+## Optional AI providers and connections
 
-On Mac, you can connect an eligible ChatGPT account and explicitly request grouping or thread suggestions. Automatic grouping is a separate setting and runs only when enabled.
+You can choose ChatGPT account sign-in on Mac or provide your own Gemini, Claude, OpenAI or other compatible API connection on Mac, iPhone or iPad. API connection labels are names you supply; the API key determines the provider account/project and billing, and does not verify a personal email identity. Each saved connection retains its own key, model and endpoint. Changing provider or account pauses automatic grouping until you enable it again.
 
-Grouping sends the current note's title, question, typed text and group names to OpenAI. Thread suggestions send the selected note and up to 40 locally available, unlinked notes' titles, questions and typed text. Images and handwriting are not included in these requests. Requests use `store: false`; processing is subject to the terms and data-handling settings of the connected OpenAI service and account.
+Grouping sends the current note's title, question, typed text and group names to the selected AI provider. Thread suggestions send the selected note and up to 40 locally available, unlinked notes' titles, questions and typed text. Images and handwriting are not included in these requests. ChatGPT and OpenAI API requests use `store: false`. Processing, retention, training settings, billing and quotas follow the selected provider service and account. The app does not claim other providers follow OpenAI data handling.
 
-The connection stores the account label, identifiers and authorization credentials in a device-only Keychain item. Existing file-based credentials are removed after their Keychain replacement is verified. Sign Out clears locally stored authorization tokens and attempts to revoke the remote session. If remote revocation cannot be confirmed, the app explains how to disconnect it in ChatGPT settings.
+The connection stores provider choice, named account/project connections, model preferences, API keys and ChatGPT authorization credentials in a device-only Keychain item. They are not stored in the journal or uploaded to iCloud. Views receive non-secret connection metadata. API credentials are sent only to their configured provider endpoint; HTTPS is required and network redirects are rejected. Changing a custom endpoint requires re-entering the key. Existing file-based credentials are removed after their Keychain replacement is verified. ChatGPT Sign Out clears locally stored authorization tokens and attempts to revoke the remote session. If remote revocation cannot be confirmed, the app explains how to disconnect it in ChatGPT settings.
 
-Suggestions reads pasted text, selected UTF-8 text/Markdown files or an extracted ChatGPT `conversations.json` export on your device. Sign-in does not import ChatGPT history. Imported sources and locally available journal text are unselected until you choose them, except pasted text explicitly added with Use Pasted Text. Find Topics sends only the chosen excerpts (up to 12 sources and 36,000 total text characters), the optional focus and group names to OpenAI. Long sources contribute their most recent text. Images, handwriting, hidden system messages and abandoned conversation branches are excluded. The exact excerpts can be reviewed before sending.
+Suggestions reads pasted text, selected UTF-8 text/Markdown files or an extracted ChatGPT `conversations.json` export on your device. Sign-in does not import ChatGPT history. Imported sources and locally available journal text are unselected until you choose them, except pasted text explicitly added with Use Pasted Text. Find Topics sends only the chosen excerpts (up to 12 sources and 36,000 total text characters), the optional focus and group names to the selected AI provider. Long sources contribute their most recent text. Images, handwriting, hidden system messages and abandoned conversation branches are excluded. The exact excerpts can be reviewed before sending.
 
-Imports and unaccepted drafts remain in memory for the Suggestions screen and are discarded when it closes. Requests stop on closing or deactivating the screen. Adding a reviewed draft stores its edited text, source titles and supporting quotes in the encrypted journal, with the same optional encrypted iCloud sync as other notes. Offline starter prompts do not contact OpenAI.
+Imports and unaccepted drafts remain in memory for the Suggestions screen and are discarded when it closes. Requests stop on closing or deactivating the screen. Adding a reviewed draft stores its edited text, source titles and supporting quotes in the encrypted journal, with the same optional encrypted iCloud sync as other notes. Offline starter prompts do not contact any AI provider.
 
-You can keep using the journal without ChatGPT, disable automatic grouping, dismiss AI suggestions, or sign out. Manual and approved connections remain separate from pending suggestions.
+Removing an API connection deletes its saved key from this device; it does not revoke the key at the provider. Removing the selected connection does not switch to another saved key, and requests never fall back to a different provider. Provider error messages shown by HumanTrail exclude raw response bodies and keys.
+
+You can keep using the journal without an AI connection, disable automatic grouping, dismiss AI suggestions, or sign out. Manual and approved connections remain separate from pending suggestions.
 
 ## Exports and support
 
 An exported PDF contains the selected journal content. Anyone who can access that file can read it. Choose its destination and sharing permissions accordingly.
 
-Use the support contact provided with your app distribution for questions about HumanTrail. Apple and OpenAI provide their own account controls for their respective services.
+Use the support contact provided with your app distribution for questions about HumanTrail. Apple and the selected AI provider offer their own account, usage and access controls.

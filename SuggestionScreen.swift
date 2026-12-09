@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
     @Published var sources: [JournalSuggestionSource]
     @Published var selectedIDs = Set<String>()
     @Published var drafts: [JournalSuggestionDraft] = []
+    @Published private(set) var generatedWith: String?
     @Published var issue: String?
     @Published private(set) var generating = false
     @Published private(set) var importing = false
@@ -30,12 +31,13 @@ import UniformTypeIdentifiers
         issue = nil
     }
 
-    func generate(using request: @escaping ([JournalSuggestionSource]) async throws -> [JournalSuggestionDraft]) {
+    func generate(connectionLabel: String? = nil, using request: @escaping ([JournalSuggestionSource]) async throws -> [JournalSuggestionDraft]) {
         guard !generating, !importing, drafts.isEmpty else { return }
         let prepared: [JournalSuggestionSource]
         do { prepared = try JournalSuggestions.context(selectedSources) }
         catch { issue = error.localizedDescription; return }
         let expected = UUID(); operation = expected
+        generatedWith = connectionLabel
         issue = nil; notice = nil; generating = true
         task = Task {
             do {
@@ -230,13 +232,21 @@ struct JournalSuggestionScreen: View {
             }
             TextField("A topic to focus on (optional)", text: $focus).textFieldStyle(.roundedBorder)
                 .disabled(session.generating).accessibilityLabel("Optional focus for suggestions")
+            Button { panel = .connection } label: {
+                VStack(alignment: .leading, spacing: TrailLayout.toolbarSpacing) {
+                    Label("AI Connection", systemImage: "sparkles")
+                    Text(connection.connectionSummary).font(TrailTypography.caption)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(TrailButtonStyle(theme: theme)).disabled(session.generating || connection.busy)
             if connection.ready {
                 HStack(spacing: TrailLayout.controlGap) {
                     if session.generating { ProgressView().controlSize(.small) }
                     Button(session.generating ? "Finding topics…" : "Find Topics", systemImage: "sparkles") {
                         let requestedFocus = String(focus.prefix(600))
                         let groups = journal.groups
-                        session.generate { sources in try await connection.suggestJournalTopics(sources: sources, focus: requestedFocus, groups: groups) }
+                        session.generate(connectionLabel: connection.connectionSummary) { sources in
+                            try await connection.suggestJournalTopics(sources: sources, focus: requestedFocus, groups: groups)
+                        }
                     }
                     .buttonStyle(TrailButtonStyle(theme: theme, prominent: true))
                     .disabled(session.selectedIDs.isEmpty || session.generating || session.importing || connection.busy || !session.drafts.isEmpty || !journal.isReady)
@@ -245,12 +255,10 @@ struct JournalSuggestionScreen: View {
                     }
                 }
             } else {
-                Button("Connect ChatGPT", systemImage: "sparkles") { panel = .connection }
-                    .buttonStyle(TrailButtonStyle(theme: theme, prominent: true))
-                Text("Connect to find topics from your sources. The starter prompts below work without an account.")
+                Text("Choose an AI provider and account connection to find topics. The starter prompts below work without an account.")
                     .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
             }
-            Text(session.drafts.isEmpty ? "Find Topics sends only your selected excerpts, focus and group names to OpenAI. Images and handwriting stay on your device. Nothing is added to your journal until you review a draft." : "Review or dismiss these drafts before finding more topics.")
+            Text(session.drafts.isEmpty ? "Find Topics sends only your selected excerpts, focus and group names to \(connection.dataRecipient). Images and handwriting stay on your device. Nothing is added to your journal until you review a draft." : "Review or dismiss these drafts before finding more topics.")
                 .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
             if !pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Choose Use Pasted Text to include the text above.").font(TrailTypography.footnote).foregroundStyle(theme.accent)
@@ -281,6 +289,9 @@ struct JournalSuggestionScreen: View {
         VStack(alignment: .leading, spacing: TrailLayout.fieldSpacing) {
             FolioLabel(title: "TOPICS TO KEEP", color: theme.accent)
             Text("AI drafts · review the details").font(TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
+            if let source = session.generatedWith {
+                Text("Drafted with \(source)").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+            }
             ForEach(session.drafts) { draft in
                 VStack(alignment: .leading, spacing: TrailLayout.controlGap) {
                     Text(draft.title).font(TrailTypography.headline)
