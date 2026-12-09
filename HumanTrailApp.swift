@@ -209,6 +209,7 @@ struct JournalView: View {
     @ObservedObject var chatGPT: ChatGPTConnection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: UUID?
+    @State private var editOnOpen: UUID?
     @State private var scope: JournalScope = .all
     @State private var search = ""
     @State private var columns: NavigationSplitViewVisibility = .all
@@ -261,7 +262,7 @@ struct JournalView: View {
                 EntryView(entry: binding, writing: $writing, groups: journal.groups,
                           theme: theme, save: journal.scheduleSave, newNote: newNote,
                           organize: { requestGrouping() }, grouping: chatGPT.busy,
-                          deleteNote: { requestDeletion(selected) })
+                          deleteNote: { requestDeletion(selected) }, initialInputMode: editOnOpen == selected ? .write : .read)
                     .id(selected)
             } else {
                 JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
@@ -270,6 +271,7 @@ struct JournalView: View {
             }
         }
         .onChange(of: selected) { _, selection in
+            if selection != editOnOpen { editOnOpen = nil }
             journal.flushPendingChanges()
             if selection != nil { withAnimation(reduceMotion ? nil : TrailMotion.navigation) { columns = .detailOnly } }
             if let selection, !journal.entries.contains(where: { $0.id == selection && $0.isBlank }) {
@@ -414,6 +416,7 @@ struct JournalView: View {
         entry.groupID = scope.groupID ?? (scope == .all ? selectedEntry?.groupID : nil)
         journal.entries.append(entry)
         journal.save()
+        editOnOpen = entry.id
         selected = entry.id
         TrailFeedback.completedAction()
         search = ""
@@ -421,6 +424,7 @@ struct JournalView: View {
     }
     private func startWriting() {
         if let blank = journal.entries.first(where: { scope.includes($0) && $0.isBlank && !journal.isCloudOnly($0.id) }) {
+            editOnOpen = blank.id
             selected = blank.id
             TrailFeedback.completedAction()
         } else { newNote() }
@@ -518,7 +522,7 @@ struct EntryView: View {
     @State private var eraseInk = false
     @State private var confirmErase = false
     @State private var confirmClearText = false
-    @State private var inputMode: JournalInputMode = .write
+    @State private var inputMode: JournalInputMode
     @State private var showAppleTools = false
     @State private var paragraphRole: JournalParagraphRole = .body
     @State private var pageMetrics = EditorPageMetrics()
@@ -534,6 +538,21 @@ struct EntryView: View {
         return Binding(get: { entry.page(id: id) ?? JournalNotePage(id: id) }, set: { entry.updatePage($0) })
     }
 
+    init(entry: Binding<Entry>, writing: Binding<InkAppearance>, groups: [JournalGroup], theme: TrailTheme,
+         save: @escaping () -> Void, newNote: @escaping () -> Void, organize: @escaping () -> Void,
+         grouping: Bool, deleteNote: @escaping () -> Void, initialInputMode: JournalInputMode? = nil) {
+        _entry = entry
+        _writing = writing
+        self.groups = groups
+        self.theme = theme
+        self.save = save
+        self.newNote = newNote
+        self.organize = organize
+        self.grouping = grouping
+        self.deleteNote = deleteNote
+        _inputMode = State(initialValue: initialInputMode ?? .read)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             editorToolbar
@@ -546,9 +565,9 @@ struct EntryView: View {
                     JournalPaper(theme: theme)
                     ForEach(pageBinding.images) { $image in
                         PlacedJournalImage(image: $image, selected: $selectedImage,
-                                           arranging: arrangingImages, theme: theme, save: save, pageHeight: paperHeight,
+                                           arranging: arrangingImages && inputMode.editsPage, theme: theme, save: save, pageHeight: paperHeight,
                                            delete: { removeImage(image.id) })
-                            .allowsHitTesting(arrangingImages)
+                            .allowsHitTesting(arrangingImages && inputMode.editsPage)
                     }
                     if inputMode == .type && !arrangingImages {
                         JournalTypingView(text: pageBinding.bodyText, roles: pageBinding.bodyParagraphStyles, role: $paragraphRole,
@@ -560,12 +579,13 @@ struct EntryView: View {
                             .equatable()
                     }
                     #if os(iOS)
-                    PencilLayer(ink: pageBinding.ink, appearance: writing, showTools: showAppleTools && inputMode == .write && !arrangingImages,
-                                undo: undoInk, erase: eraseInk, save: save)
-                        .allowsHitTesting(!arrangingImages && inputMode == .write)
+                    PencilLayer(ink: pageBinding.ink, appearance: writing, showTools: showAppleTools && inputMode.capturesInk && !arrangingImages,
+                                undo: undoInk, erase: eraseInk, save: save, allowsDrawing: inputMode.capturesInk && !arrangingImages, isReadOnly: !inputMode.editsPage)
+                        .allowsHitTesting(!arrangingImages && inputMode.capturesInk)
                     #else
-                    DesktopLayer(strokes: pageBinding.desktopInk, appearance: writing, undo: undoInk, erase: eraseInk, save: save)
-                        .allowsHitTesting(!arrangingImages && inputMode == .write)
+                    DesktopLayer(strokes: pageBinding.desktopInk, appearance: writing, undo: undoInk, erase: eraseInk, save: save,
+                                 allowsDrawing: inputMode.capturesInk && !arrangingImages, isReadOnly: !inputMode.editsPage)
+                        .allowsHitTesting(!arrangingImages && inputMode.capturesInk)
                     #endif
                 }
                 .frame(width: TrailLayout.pageWidth, height: paperHeight)
@@ -599,7 +619,7 @@ struct EntryView: View {
                 }
                 .id(currentPageID)
                 #if os(iOS)
-                .scrollDisabled(inputMode == .write && !arrangingImages)
+                .scrollDisabled(inputMode.capturesInk && !arrangingImages)
                 #endif
             }
             .padding(TrailLayout.pageViewportPadding)
@@ -632,7 +652,20 @@ struct EntryView: View {
             arrangingImages = false
             paragraphRole = .body
         }
-        .onChange(of: inputMode) { _, _ in TrailFeedback.changedSelection() }
+        .onChange(of: inputMode) { _, mode in
+            arrangingImages = false
+            selectedImage = nil
+            showingInkSettings = false
+            if !mode.editsPage {
+                showAppleTools = false
+                showingPhotos = false
+                importingImages = false
+                picker = nil
+                confirmErase = false
+                confirmClearText = false
+            }
+            TrailFeedback.changedSelection()
+        }
         .onChange(of: writing.style) { _, style in
             writing.width = style.defaultWidth
             TrailFeedback.changedSelection()
@@ -670,6 +703,7 @@ struct EntryView: View {
         }
         #if os(macOS)
         .onPasteCommand(of: [.image]) { providers in
+            guard inputMode.editsPage else { return }
             let destination = currentPageID
             for provider in providers {
                 guard let type = provider.registeredTypeIdentifiers.first(where: {
@@ -685,11 +719,12 @@ struct EntryView: View {
         }
         #endif
         .alert("Clear ink on this page?", isPresented: $confirmErase) {
-            Button("Clear ink", role: .destructive) { eraseInk.toggle() }
+            Button("Clear ink", role: .destructive) { if inputMode.editsPage { eraseInk.toggle() } }
             Button("Cancel", role: .cancel) {}
         }
         .alert("Clear typed text on this page?", isPresented: $confirmClearText) {
             Button("Clear Text", role: .destructive) {
+                guard inputMode.editsPage else { return }
                 pageBinding.wrappedValue.bodyText = ""
                 pageBinding.wrappedValue.bodyParagraphStyles = []
                 save()
@@ -701,6 +736,7 @@ struct EntryView: View {
     private func addPage() {
         guard let id = entry.addPage() else { return }
         selectedPageID = id
+        inputMode = .write
         save()
         TrailFeedback.completedAction()
     }
@@ -761,125 +797,133 @@ struct EntryView: View {
                         .lineLimit(1).frame(maxWidth: TrailLayout.editorTitleWidth).padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.toolbarHeight)
                 }
             }
-            .help("Edit title, question and group")
+            .help(inputMode.editsPage ? "Edit title, question and group" : "View note details")
             .accessibilityLabel("Note Details")
             .popover(isPresented: $showingDetails, arrowEdge: .top) { noteDetails }
 
             pageMenu(compact: compact)
-
             Divider().frame(height: 20).padding(.horizontal, compact ? 0 : 2)
             if compact {
                 Menu {
-                    Button("Write with Ink", systemImage: "pencil.tip") { inputMode = .write; arrangingImages = false }
-                    Button("Type Text", systemImage: "keyboard") { inputMode = .type; arrangingImages = false }
-                } label: {
-                    Image(systemName: inputMode == .write ? "pencil.tip" : "keyboard")
-                        .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
-                }
-                .help("Choose writing or typing")
-                .accessibilityLabel("Input Mode: \(inputMode.rawValue)")
-            } else {
-                Picker("Input mode", selection: Binding(get: { inputMode }, set: {
-                    inputMode = $0
-                    arrangingImages = false
-                })) {
-                    Label("Write", systemImage: "pencil.tip").tag(JournalInputMode.write)
-                    Label("Type", systemImage: "keyboard").tag(JournalInputMode.type)
-                }
-                .pickerStyle(.segmented).labelsHidden()
-                .frame(width: TrailLayout.inputModePickerWidth)
-                .help("Switch between handwriting and typing")
-            }
-
-            if arrangingImages {
-                Button {
-                    arrangingImages = false
-                    selectedImage = nil
-                    TrailFeedback.completedAction()
-                } label: { toolbarLabel("Done", icon: "checkmark", compact: compact) }
-                .help("Finish arranging images")
-                .accessibilityLabel("Done Arranging Images")
-            } else if inputMode == .type {
-                Menu {
-                    Picker("Text style", selection: Binding(get: { paragraphRole }, set: {
-                        if paragraphRole != $0 { TrailFeedback.changedSelection() }
-                        paragraphRole = $0
-                    })) {
-                        ForEach(JournalParagraphRole.allCases, id: \.self) { role in
-                            Text(role.label).tag(role)
+                    Picker("Page mode", selection: $inputMode) {
+                        ForEach(JournalInputMode.allCases, id: \.self) { mode in
+                            Label(mode.rawValue, systemImage: mode.icon).tag(mode)
                         }
                     }
                 } label: {
-                    toolbarLabel(paragraphRole.rawValue.capitalized, icon: "textformat", compact: compact)
+                    if inputMode == .read {
+                        Label("Read", systemImage: inputMode.icon)
+                            .padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.touchTarget)
+                    } else {
+                        Image(systemName: inputMode.icon)
+                            .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                    }
                 }
-                .help("Paragraph style · fixed default sizes")
-                .accessibilityLabel("Text Style: \(paragraphRole.label)")
+                .help("Read without editing, write with ink, or type text")
+                .accessibilityLabel("Page Mode: \(inputMode.rawValue)")
             } else {
-                Button { showingInkSettings.toggle() } label: {
-                    toolbarLabel("\(writing.style.title) · \(Int(writing.width))", icon: writing.style.icon, compact: compact)
-                        .foregroundStyle(writing.style == .eraser ? theme.accent : writing.color.color)
-                }
-                .help("Writing tool, eraser, ink color and size")
-                .accessibilityLabel("Writing Tools: \(writing.style.title)")
-                .popover(isPresented: $showingInkSettings, arrowEdge: .top) { inkSettings }
-            }
-
-            Menu {
-                Button("Choose Image Files", systemImage: "folder") { imageDestinationID = currentPageID; importingImages = true }
-                Button("Choose from Photos", systemImage: "photo") { imageDestinationID = currentPageID; showingPhotos = true }
-                Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
-                Divider()
-                Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
-                       systemImage: arrangingImages ? "checkmark" : "arrow.up.left.and.arrow.down.right") {
-                    arrangingImages.toggle()
-                    if !arrangingImages { selectedImage = nil }
-                }.disabled(activePage.images.isEmpty)
-                if let selectedImage, arrangingImages {
-                    Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
-                        removeImage(selectedImage)
+                Picker("Page mode", selection: $inputMode) {
+                    ForEach(JournalInputMode.allCases, id: \.self) { mode in
+                        Label(mode.rawValue, systemImage: mode.icon).tag(mode)
                     }
                 }
-            } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
-            .help("Add, paste or arrange images")
-            .accessibilityLabel("Add Image")
-
-            Button { undoInk += 1 } label: {
-                Image(systemName: "arrow.uturn.backward").frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
+                .pickerStyle(.segmented).labelsHidden()
+                .frame(width: TrailLayout.inputModePickerWidth)
+                .accessibilityLabel("Page mode").accessibilityValue(inputMode.rawValue)
+                .help("Read without editing, write with ink, or type text")
             }
-            .disabled(arrangingImages)
-            .help("Undo drawing or erasing")
-            .accessibilityLabel("Undo Ink Change")
 
-            if !compact {
-            Menu {
-                #if os(iOS)
-                Button(showAppleTools ? "Hide Apple Drawing Tools" : "Show Apple Drawing Tools",
-                       systemImage: "pencil.tip.crop.circle") {
-                    inputMode = .write
-                    arrangingImages = false
-                    showAppleTools.toggle()
-                }
-                Divider()
-                #endif
-                if let selectedImage, arrangingImages {
-                    Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
-                        removeImage(selectedImage)
+            if inputMode.editsPage {
+                if arrangingImages {
+                    Button {
+                        arrangingImages = false
+                        selectedImage = nil
+                        TrailFeedback.completedAction()
+                    } label: { toolbarLabel("Done", icon: "checkmark", compact: compact) }
+                    .help("Finish arranging images")
+                    .accessibilityLabel("Done Arranging Images")
+                } else if inputMode == .type {
+                    Menu {
+                        Picker("Text style", selection: Binding(get: { paragraphRole }, set: {
+                            if paragraphRole != $0 { TrailFeedback.changedSelection() }
+                            paragraphRole = $0
+                        })) {
+                            ForEach(JournalParagraphRole.allCases, id: \.self) { role in
+                                Text(role.label).tag(role)
+                            }
+                        }
+                    } label: {
+                        toolbarLabel(paragraphRole.rawValue.capitalized, icon: "textformat", compact: compact)
                     }
+                    .help("Paragraph style · fixed default sizes")
+                    .accessibilityLabel("Text Style: \(paragraphRole.label)")
+                } else {
+                    Button { showingInkSettings.toggle() } label: {
+                        toolbarLabel("\(writing.style.title) · \(Int(writing.width))", icon: writing.style.icon, compact: compact)
+                            .foregroundStyle(writing.style == .eraser ? theme.accent : writing.color.color)
+                    }
+                    .help("Writing tool, eraser, ink color and size")
+                    .accessibilityLabel("Writing Tools: \(writing.style.title)")
+                    .popover(isPresented: $showingInkSettings, arrowEdge: .top) { inkSettings }
                 }
-                Button("Clear Ink…", systemImage: "eraser", role: .destructive) { confirmErase = true }
-                    .disabled(arrangingImages)
-                Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) { confirmClearText = true }
-                    .disabled(activePage.bodyText.isEmpty)
-                Divider()
-                DeleteNoteButton(action: deleteNote)
-            } label: { Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget) }
-            .help("More page actions")
-            .accessibilityLabel("More Page Actions")
+
+                Menu {
+                    Button("Choose Image Files", systemImage: "folder") { imageDestinationID = currentPageID; importingImages = true }
+                    Button("Choose from Photos", systemImage: "photo") { imageDestinationID = currentPageID; showingPhotos = true }
+                    Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
+                    Divider()
+                    Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
+                           systemImage: arrangingImages ? "checkmark" : "arrow.up.left.and.arrow.down.right") {
+                        arrangingImages.toggle()
+                        if !arrangingImages { selectedImage = nil }
+                    }.disabled(activePage.images.isEmpty)
+                    if let selectedImage, arrangingImages {
+                        Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
+                            removeImage(selectedImage)
+                        }
+                    }
+                } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
+                .help("Add, paste or arrange images")
+                .accessibilityLabel("Add Image")
+
+                Button { undoInk += 1 } label: {
+                    Image(systemName: "arrow.uturn.backward").frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
+                }
+                .disabled(arrangingImages)
+                .help("Undo drawing or erasing")
+                .accessibilityLabel("Undo Ink Change")
+
+                if !compact {
+                Menu {
+                    #if os(iOS)
+                    Button(showAppleTools ? "Hide Apple Drawing Tools" : "Show Apple Drawing Tools",
+                           systemImage: "pencil.tip.crop.circle") {
+                        inputMode = .write
+                        arrangingImages = false
+                        showAppleTools.toggle()
+                    }
+                    Divider()
+                    #endif
+                    if let selectedImage, arrangingImages {
+                        Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
+                            removeImage(selectedImage)
+                        }
+                    }
+                    Button("Clear Ink…", systemImage: "eraser", role: .destructive) { confirmErase = true }
+                        .disabled(arrangingImages)
+                    Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) { confirmClearText = true }
+                        .disabled(activePage.bodyText.isEmpty)
+                    Divider()
+                    DeleteNoteButton(action: deleteNote)
+                } label: { Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget) }
+                .help("More page actions")
+                .accessibilityLabel("More Page Actions")
+                }
             }
 
             if compact { Spacer(minLength: 0) }
             Button(action: newNote) {
-                Label("New Note", systemImage: "plus")
+                Label("New", systemImage: "plus")
                     .labelStyle(EditorNewNoteLabelStyle(compact: compact))
             }
             .buttonBorderShape(.capsule)
@@ -909,36 +953,49 @@ struct EntryView: View {
                     Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("Close note details").accessibilityLabel("Close note details")
             }
-            TextField("Title", text: $entry.title).textFieldStyle(.roundedBorder)
-                .font(TrailTypography.fieldTitle)
-                .accessibilityLabel("Note title")
-            TextField("What do you want to find out?", text: $entry.question, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(2...4)
-                .accessibilityLabel("Research question")
-            Divider()
-            Picker("Group", selection: $entry.groupID) {
-                Text("Ungrouped").tag(Optional<UUID>.none)
-                ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
-            }.pickerStyle(.menu)
-            #if os(macOS)
-            Button(grouping ? "Grouping…" : "Suggest a Group", systemImage: "sparkles") {
-                showingDetails = false
-                organize()
-            }
-            .disabled(grouping || (entry.title + entry.question + entry.allBodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            #endif
-            Divider()
-            Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
-                showingDetails = false
-                confirmErase = true
-            }.disabled(arrangingImages)
-            Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
-                showingDetails = false
-                confirmClearText = true
-            }.disabled(activePage.bodyText.isEmpty)
-            DeleteNoteButton {
-                showingDetails = false
-                deleteNote()
+            if inputMode.editsPage {
+                TextField("Title", text: $entry.title).textFieldStyle(.roundedBorder)
+                    .font(TrailTypography.fieldTitle)
+                    .accessibilityLabel("Note title")
+                TextField("What do you want to find out?", text: $entry.question, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                    .accessibilityLabel("Research question")
+                Divider()
+                Picker("Group", selection: $entry.groupID) {
+                    Text("Ungrouped").tag(Optional<UUID>.none)
+                    ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
+                }.pickerStyle(.menu)
+                #if os(macOS)
+                Button(grouping ? "Grouping…" : "Suggest a Group", systemImage: "sparkles") {
+                    showingDetails = false
+                    organize()
+                }
+                .disabled(grouping || (entry.title + entry.question + entry.allBodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                #endif
+                Divider()
+                Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
+                    showingDetails = false
+                    confirmErase = true
+                }.disabled(arrangingImages)
+                Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
+                    showingDetails = false
+                    confirmClearText = true
+                }.disabled(activePage.bodyText.isEmpty)
+                DeleteNoteButton {
+                    showingDetails = false
+                    deleteNote()
+                }
+            } else {
+                Text(entry.threadTitle).font(TrailTypography.fieldTitle).textSelection(.enabled)
+                if !entry.question.isEmpty {
+                    Text(entry.question).font(TrailTypography.body).textSelection(.enabled)
+                }
+                Label(groups.first { $0.id == entry.groupID }?.name ?? "Ungrouped", systemImage: "folder")
+                    .font(TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
+                Button("Edit Note", systemImage: "pencil") {
+                    inputMode = .type
+                    showingDetails = false
+                }.buttonStyle(.bordered)
             }
         }
         .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
@@ -947,6 +1004,7 @@ struct EntryView: View {
     }
 
     private func removeImage(_ id: UUID) {
+        guard inputMode.editsPage else { return }
         pageBinding.wrappedValue.images.removeAll { $0.id == id }
         if selectedImage == id { selectedImage = nil }
         if activePage.images.isEmpty { arrangingImages = false }
@@ -1003,6 +1061,7 @@ struct EntryView: View {
     }
 
     private func addImage(_ data: Data, to pageID: UUID? = nil) {
+        guard inputMode.editsPage else { return }
         let destination = pageID ?? currentPageID
         guard var updatedPage = entry.page(id: destination) else { return }
         guard journalPlatformImage(data) != nil else {
@@ -1020,6 +1079,7 @@ struct EntryView: View {
     }
 
     private func pasteImages() {
+        guard inputMode.editsPage else { return }
         #if os(iOS)
         let images = UIPasteboard.general.images ?? []
         let data = images.compactMap { $0.pngData() }
@@ -1042,12 +1102,15 @@ struct PencilLayer: UIViewRepresentable {
     let undo: Int
     let erase: Bool
     let save: () -> Void
+    var allowsDrawing = true
+    var isReadOnly = false
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> PKCanvasView {
         let canvas = PKCanvasView()
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isScrollEnabled = false
+        canvas.isUserInteractionEnabled = allowsDrawing
         canvas.drawingPolicy = .anyInput
         canvas.tool = appearance.pencilTool
         canvas.drawing = (try? PKDrawing(data: ink)) ?? PKDrawing()
@@ -1060,16 +1123,21 @@ struct PencilLayer: UIViewRepresentable {
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        canvas.isUserInteractionEnabled = allowsDrawing
+        if !allowsDrawing, canvas.isFirstResponder { canvas.resignFirstResponder() }
         if coordinator.appliedAppearance != appearance {
             canvas.tool = appearance.pencilTool
             coordinator.toolPicker.selectedTool = canvas.tool
             coordinator.appliedAppearance = appearance
         }
-        if coordinator.showingTools != showTools {
-            coordinator.showingTools = showTools
+        let toolsVisible = showTools && allowsDrawing
+        if coordinator.showingTools != toolsVisible {
+            coordinator.showingTools = toolsVisible
             DispatchQueue.main.async {
-                if showTools { canvas.becomeFirstResponder() }
-                coordinator.toolPicker.setVisible(showTools, forFirstResponder: canvas)
+                // A mode change can happen before the queued presentation runs.
+                let visible = coordinator.parent.showTools && coordinator.parent.allowsDrawing
+                if visible { canvas.becomeFirstResponder() }
+                coordinator.toolPicker.setVisible(visible, forFirstResponder: canvas)
             }
         }
         if coordinator.appliedInk != ink {
@@ -1078,11 +1146,17 @@ struct PencilLayer: UIViewRepresentable {
         }
         if coordinator.lastUndo != undo {
             coordinator.lastUndo = undo
-            DispatchQueue.main.async { canvas.undoManager?.undo() }
+            DispatchQueue.main.async {
+                guard !coordinator.parent.isReadOnly else { return }
+                canvas.undoManager?.undo()
+            }
         }
         if coordinator.lastErase != erase {
             coordinator.lastErase = erase
-            DispatchQueue.main.async { canvas.drawing = PKDrawing() }
+            DispatchQueue.main.async {
+                guard !coordinator.parent.isReadOnly else { return }
+                canvas.drawing = PKDrawing()
+            }
         }
     }
     static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
@@ -1105,6 +1179,7 @@ struct PencilLayer: UIViewRepresentable {
             appliedAppearance = parent.appearance
         }
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            guard !parent.isReadOnly else { return }
             let data = canvasView.drawing.strokes.isEmpty ? Data() : canvasView.drawing.dataRepresentation()
             guard data != appliedInk else { return }
             appliedInk = data
@@ -1120,6 +1195,8 @@ struct DesktopLayer: View {
     let undo: Int
     let erase: Bool
     let save: () -> Void
+    var allowsDrawing = true
+    var isReadOnly = false
     @State private var current = InkStroke()
     @State private var gestureStart: [InkStroke]?
     @State private var lastPoint: InkPoint?
@@ -1138,6 +1215,7 @@ struct DesktopLayer: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged {
+                guard allowsDrawing else { return }
                 if gestureStart == nil { gestureStart = strokes; current = InkStroke(appearance: appearance) }
                 if let gestureExpectedIDs, gestureExpectedIDs != strokes.map(\.id) {
                     gestureStart = strokes
@@ -1154,13 +1232,16 @@ struct DesktopLayer: View {
             }
             .onEnded { _ in
                 finishGesture()
-            })
+            }, including: allowsDrawing ? .all : .none)
+        .onChange(of: allowsDrawing) { _, editing in if !editing { finishGesture() } }
         .onChange(of: undo) { _, _ in
+            guard !isReadOnly else { return }
             finishGesture()
             var restored = strokes
             if history.undo(&restored) { strokes = restored; save() }
         }
         .onChange(of: erase) { _, _ in
+            guard !isReadOnly else { return }
             finishGesture()
             history.record(before: strokes, after: [])
             strokes = []; save()

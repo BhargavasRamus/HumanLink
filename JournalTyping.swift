@@ -9,7 +9,15 @@ typealias JournalNativeTextView = NSTextView
 typealias JournalNativeTextDelegate = NSTextViewDelegate
 #endif
 
-enum JournalInputMode: String, CaseIterable { case write = "Write", type = "Type" }
+enum JournalInputMode: String, CaseIterable {
+    case read = "Read", write = "Write", type = "Type"
+
+    var editsPage: Bool { self != .read }
+    var capturesInk: Bool { self == .write }
+    var icon: String {
+        switch self { case .read: "eye"; case .write: "pencil.tip"; case .type: "keyboard" }
+    }
+}
 enum JournalParagraphRole: String, Codable, CaseIterable {
     case title, subtitle, body, quote
     var size: CGFloat {
@@ -223,6 +231,8 @@ struct JournalTypedContent: View, Equatable {
             .frame(width: TrailLayout.pageWidth, height: pageHeight, alignment: .topLeading)
             .offset(x: TrailLayout.textLeading, y: JournalTypography.topInset)
             .allowsHitTesting(false)
+            .accessibilityRepresentation { Text(text) }
+            .accessibilityHidden(text.isEmpty)
     }
 }
 
@@ -251,6 +261,9 @@ struct JournalTypingView: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) { context.coordinator.update(self, view: view) }
+    static func dismantleUIView(_ view: UITextView, coordinator: JournalTextCoordinator) {
+        view.resignFirstResponder()
+    }
 }
 #else
 struct JournalTypingView: NSViewRepresentable {
@@ -279,6 +292,9 @@ struct JournalTypingView: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: NSTextView, context: Context) { context.coordinator.update(self, view: view) }
+    static func dismantleNSView(_ view: NSTextView, coordinator: JournalTextCoordinator) {
+        if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
+    }
 }
 
 final class JournalPaperTextView: NSTextView {

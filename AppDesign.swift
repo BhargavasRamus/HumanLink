@@ -204,7 +204,7 @@ enum TrailLayout {
     static let fieldSpacing: CGFloat = 14
     static let editorToolbarMaxWidth: CGFloat = 940
     static let editorTitleWidth: CGFloat = 160
-    static let inputModePickerWidth: CGFloat = 150
+    static let inputModePickerWidth: CGFloat = 216
     static let toolbarSymbolSize: CGFloat = 15
     static let paperCornerRadius: CGFloat = 3
     static let journalCoverRadius: CGFloat = 8

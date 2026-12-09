@@ -69,7 +69,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Toolbar side padding | 8 pt | Shared on both sides |
 | Toolbar gaps | 6 pt wide; 2 pt compact | Wide labels collapse to recognizable icons |
 | Compact touch targets | At least 44 x 44 pt | Keep accessible names for icon-only controls |
-| Toolbar order | Note details, pages, input mode, current tool/style, image, undo, more, new note | Omit More in compact mode; secondary actions remain in details/image menus |
+| Toolbar order | Note details, pages, Read/Write/Type, editing tools, new note | Read hides editing tools; compact mode uses a labeled Read menu and omits More |
 | Note details | Popover anchored to the title/document button | Title, question, group and AI grouping appear only when opened |
 | Writing settings | Popover anchored to the pen button | Tool, color and thickness appear only when opened |
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
@@ -117,7 +117,7 @@ Library search stays local. A failed save exposes a retry action, and a journal 
 Storage & Privacy shows the number of full local note copies and an iCloud recovery section. Direct iCloud record or zone deletion pauses sync and preserves downloaded notes. Restore iCloud from This Device confirms the upload count before rebuilding cloud copies and resuming sync. Explain that notes never downloaded cannot be restored from this device. Keep recovery controls outside the editor toolbar.
 
 - A note contains ordered sheets, each with its own text, paragraph presets, images and ink in the existing paper coordinates. The Pages menu shows the current page/count, adds a sheet and navigates between sheets; Add Page also appears below the paper. New Note remains a separate visible action. Changing sheets resets the viewport and native editor/ink history. Clearing affects the current sheet. PDF export emits every sheet in order, including blank sheets, with page numbers. Existing long pages retain their full height.
-- Keep frequent actions in the floating toolbar. Use a native segmented picker for Write/Type on wide screens, and the compact mode menu on small screens. Put metadata and detailed settings in anchored popovers.
+- Keep frequent actions in the floating toolbar. Use a native segmented picker for Read/Write/Type on wide screens, and the compact mode menu on small screens. Put metadata and detailed settings in anchored popovers.
 - Give the journal its character through warm linen, ivory paper, a restrained cover edge and a soft paper shadow. Keep the red-thread board's cork, pins and relationship colors distinct. Glass belongs to the controls; the writing surface stays opaque.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
 - Highlight only the active input/tool state. Use the selected ink color on the pen control as a preview.
@@ -134,3 +134,9 @@ Button presses settle in 100 ms and release in 180 ms with no extra bounce. Poin
 On iPhone/iPad, use a light selection haptic for an intentional tool, color, paragraph-style or collection change. Use a soft impact for a new page, a completed image/card placement, or confirming a thread. Prepare feedback while the editor is active. Do not vibrate for keystrokes, caret movement, live drags, search, autosave or background sync. On Macs with a compatible trackpad, completed image/card placements use native alignment feedback. Ordinary Mac buttons keep native feedback.
 
 Cache typed-page measurement only within each editor, keyed by the actual text, paragraph presets and image bounds. Reuse the text raster when those inputs and page height are unchanged. Ink changes must still extend the page as needed. These caches are released with the editor and never persist note contents outside journal storage.
+
+## Reading and editing
+
+Existing notes open in **Read**. **New Note** and **Start Writing** open in **Write** so intentional capture is ready immediately. Reopening any saved note, including a blank one, returns to Read. Add Page intentionally enables Write on the new sheet; navigating existing sheets keeps the selected mode. The Read/Write/Type picker is the single mode control: Read allows scrolling while ink input is disabled; Write enables ink; Type enables the text editor. Switching modes keeps the paper coordinates and scroll container unchanged.
+
+Read disables drawing at both the SwiftUI gesture layer and the native PencilKit canvas. Image positioning and image paste/import are inactive. The text editor and keyboard are removed, Apple drawing tools close, and note details display a read-only summary with an explicit Edit Note action. Editing controls appear only in Write or Type. Ink Undo and Clear remain available in both editing modes. Mode changes retain ink Undo history. Pending image imports cannot modify a note after returning to Read.

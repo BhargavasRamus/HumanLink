@@ -102,6 +102,15 @@ import CryptoKit
                                        theme: .fieldJournal, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false, deleteNote: {})
                 try render(editor, size: CGSize(width: 820, height: 880), to: output.appendingPathComponent("journal-editor.png"))
                 try render(editor, size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("journal-editor-compact.png"))
+                let writing = EntryView(entry: entry, writing: .constant(InkAppearance()), groups: journal.groups,
+                                        theme: .fieldJournal, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false,
+                                        deleteNote: {}, initialInputMode: .write)
+                try render(writing, size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("journal-writing-compact.png"))
+                let typing = EntryView(entry: entry, writing: .constant(InkAppearance()), groups: journal.groups,
+                                       theme: .fieldJournal, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false,
+                                       deleteNote: {}, initialInputMode: .type)
+                try render(typing, size: CGSize(width: 820, height: 880), to: output.appendingPathComponent("journal-typing.png"))
+                try render(editor, size: CGSize(width: 320, height: 700), to: output.appendingPathComponent("journal-reading-small.png"))
                 let expedition = EntryView(entry: entry, writing: .constant(InkAppearance()), groups: journal.groups,
                                            theme: .expeditionDesk, save: journal.scheduleSave, newNote: {}, organize: {}, grouping: false, deleteNote: {})
                 try render(expedition, size: CGSize(width: 820, height: 880), to: output.appendingPathComponent("journal-editor-expedition.png"))
