@@ -5,6 +5,7 @@ struct EvidenceCanvas: View {
     @ObservedObject var journal: Journal
     let entries: [Entry]
     let threads: [JournalThread]
+    let collectionID: UUID?
     let selectedID: UUID?
     let focusRequest: BoardFocusRequest?
     let select: (UUID) -> Void
@@ -23,6 +24,20 @@ struct EvidenceCanvas: View {
     @State private var linkEnd: CGPoint?
     @State private var showExplanations = true
     @GestureState private var magnification: CGFloat = 1
+    @State private var markupExpanded = false
+    @State private var markupTool: BoardMarkupTool = .pen
+    @State private var markupColor: WritingColor = .red
+    @State private var boldMarkup = false
+    @State private var markupHistory = BoardMarkupHistory()
+    @State private var activeMark: BoardAnnotation?
+    @State private var drawingViewport: BoardViewport?
+    @State private var lastEraserPoint: CGPoint?
+    @State private var erasedIDs: Set<UUID> = []
+    @State private var cancelledMarkupGesture = false
+    @State private var noteDraft: BoardNoteDraft?
+    @State private var movingNote: BoardAnnotation?
+    @State private var noteDragOrigin: BoardAnnotation?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var graphKey: String {
         journal.entries.map { $0.id.uuidString }.sorted().joined() + journal.threads.map {
@@ -34,6 +49,13 @@ struct EvidenceCanvas: View {
             .merging(live, uniquingKeysWith: { _, moved in moved })
     }
     private var scale: CGFloat { clampedZoom(zoom * magnification) }
+    private var marking: Bool { markupExpanded && markupTool != .move }
+    private var annotations: [BoardAnnotation] {
+        journal.boardAnnotations.filter { $0.collectionID == collectionID && !erasedIDs.contains($0.id) }.map {
+            if let moved = movingNote, moved.id == $0.id { return moved }
+            return $0
+        }
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -102,14 +124,22 @@ struct EvidenceCanvas: View {
                     routePin(route.start, color: route.thread.status.color, noteID: route.thread.sourceID, size: proxy.size)
                     routePin(route.end, color: route.thread.status.color, noteID: route.thread.targetID, size: proxy.size)
                 }
+                markupLayer(viewport: BoardViewport(center: center, scale: scale, size: proxy.size))
+                    .zIndex(10)
             }
             .coordinateSpace(name: "evidence-viewport").clipped()
             .simultaneousGesture(MagnificationGesture().updating($magnification) { value, state, _ in state = value }
                 .onEnded { value in zoom = clampedZoom(zoom * value) })
             .overlay(alignment: .bottomTrailing) { zoomControls(size: proxy.size).padding(16) }
+            .overlay(alignment: .topLeading) {
+                BoardMarkupPalette(expanded: $markupExpanded, tool: $markupTool, color: $markupColor, bold: $boldMarkup,
+                                   canUndo: markupHistory.canUndo, canRedo: markupHistory.canRedo,
+                                   undo: { markupHistory.undo(in: journal) }, redo: { markupHistory.redo(in: journal) },
+                                   addNote: addBoardNote).padding(16)
+            }
             .overlay(alignment: .bottomLeading) {
                 if proxy.size.width > 700 {
-                    Text("Drag cards to arrange · Drag pins to connect · Pinch to zoom")
+                    Text(markupExpanded ? markupTool.hint : "Drag cards to arrange · Drag pins to connect · Pinch to zoom")
                         .font(TrailTypography.caption).foregroundStyle(TrailTheme.ink).lineLimit(1)
                         .padding(.horizontal, 12).padding(.vertical, 9)
                         .background(.regularMaterial, in: Capsule()).padding(16).padding(.trailing, 250)
@@ -121,25 +151,150 @@ struct EvidenceCanvas: View {
                 fit(size: proxy.size)
             }
             .onChange(of: proxy.size) { _, size in fit(size: size) }
+            .onChange(of: magnification) { _, value in if value != 1 { cancelMarkupGesture(retainViewport: true) } }
+            .onChange(of: markupExpanded) { _, _ in cancelMarkupGesture() }
+            .onChange(of: markupTool) { old, tool in
+                cancelMarkupGesture()
+                if tool == .highlight { markupColor = .yellow }
+                else if old == .highlight && markupColor == .yellow { markupColor = .red }
+            }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { cancelMarkupGesture() } }
+            .onChange(of: journal.isReady) { _, ready in
+                if !ready { cancelMarkupGesture(); noteDraft = nil; movingNote = nil; markupHistory = BoardMarkupHistory() }
+            }
             .onChange(of: focusRequest) { _, request in
                 guard let request, let placement = positions[request.id], let note = entries.first(where: { $0.id == request.id }) else { return }
                 center = CGPoint(x: CGFloat(placement.x), y: CGFloat(placement.y) + EvidenceLayout.cardSize(note).height / 2)
                 zoom = max(zoom, 0.7)
             }
         }
+        .sheet(item: $noteDraft) { draft in
+            BoardNoteComposer(draft: draft, save: { text in
+                var updated = draft.annotation; updated.text = text
+                commitMarkup(BoardMarkupChange(before: draft.isNew ? [] : [draft.annotation], after: [updated]))
+                markupTool = .move
+            }, remove: { commitMarkup(BoardMarkupChange(before: [draft.annotation], after: [])) })
+        }
+    }
+
+    @ViewBuilder private func markupLayer(viewport: BoardViewport) -> some View {
+        ZStack {
+            ForEach(annotations.filter { $0.kind == .note }) { note in
+                BoardNoteCard(annotation: note)
+                    .scaleEffect(viewport.scale)
+                    .frame(width: TrailLayout.boardNoteWidth * viewport.scale, height: TrailLayout.boardNoteHeight * viewport.scale)
+                    .position(viewport.screen(note.points[0].point))
+                    .onTapGesture { noteDraft = BoardNoteDraft(annotation: note, isNew: false) }
+                    .gesture(boardNoteGesture(note, viewport: viewport))
+                    .contextMenu {
+                        Button("Edit Board Note", systemImage: "pencil") { noteDraft = BoardNoteDraft(annotation: note, isNew: false) }
+                        Button("Delete Board Note", systemImage: "trash", role: .destructive) {
+                            commitMarkup(BoardMarkupChange(before: [note], after: []))
+                        }
+                    }
+                    .accessibilityElement(children: .ignore).accessibilityLabel("Board note. \(note.text)")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { noteDraft = BoardNoteDraft(annotation: note, isNew: false) }
+                    .accessibilityAction(named: "Move Left") { moveBoardNote(note, dx: -40, dy: 0) }
+                    .accessibilityAction(named: "Move Right") { moveBoardNote(note, dx: 40, dy: 0) }
+                    .accessibilityAction(named: "Move Up") { moveBoardNote(note, dx: 0, dy: -40) }
+                    .accessibilityAction(named: "Move Down") { moveBoardNote(note, dx: 0, dy: 40) }
+            }
+            BoardMarkupDrawing(annotations: annotations, draft: activeMark, viewport: viewport)
+            if marking {
+                Color.clear.contentShape(Rectangle())
+                    .gesture(markupGesture(viewport: viewport)).accessibilityHidden(true)
+            }
+        }
+        // An empty, non-drawing layer must let background, card and string gestures through.
+        .allowsHitTesting(marking || annotations.contains(where: { $0.kind == .note }))
+    }
+    private func addBoardNote() {
+        let mark = BoardAnnotation(collectionID: collectionID, kind: .note,
+                                   points: [BoardPoint(CGPoint(x: center.x + 130, y: center.y - 90))])
+        noteDraft = BoardNoteDraft(annotation: mark, isNew: true)
+    }
+    private func commitMarkup(_ change: BoardMarkupChange) {
+        if journal.applyBoardMarkup(change) { markupHistory.record(change) }
+    }
+    private func moveBoardNote(_ note: BoardAnnotation, dx: Double, dy: Double) {
+        commitMarkup(BoardMarkupChange(before: [note], after: [note.moved(dx: dx, dy: dy)]))
+    }
+    private func boardNoteGesture(_ note: BoardAnnotation, viewport: BoardViewport) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("evidence-viewport"))
+            .onChanged { value in
+                if noteDragOrigin == nil { noteDragOrigin = note }
+                movingNote = noteDragOrigin?.moved(dx: Double(value.translation.width / viewport.scale),
+                                                  dy: Double(value.translation.height / viewport.scale))
+            }.onEnded { _ in
+                if let original = noteDragOrigin, let moved = movingNote {
+                    commitMarkup(BoardMarkupChange(before: [original], after: [moved])); TrailFeedback.placedItem()
+                }
+                movingNote = nil; noteDragOrigin = nil
+            }
+    }
+    private func cancelMarkupGesture(retainViewport: Bool = false) {
+        activeMark = nil; erasedIDs = []; lastEraserPoint = nil
+        if !retainViewport { drawingViewport = nil }
+        cancelledMarkupGesture = true
+    }
+    private func markupGesture(viewport: BoardViewport) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("evidence-viewport"))
+            .onChanged { value in
+                if drawingViewport == nil {
+                    guard magnification == 1 else { return }
+                    cancelledMarkupGesture = false; drawingViewport = viewport
+                }
+                guard !cancelledMarkupGesture, let frozen = drawingViewport else { return }
+                let point = frozen.world(value.location)
+                if markupTool == .eraser {
+                    let start = lastEraserPoint ?? frozen.world(value.startLocation)
+                    for mark in annotations where mark.intersectsSweep(from: start, to: point, radius: 14 / frozen.scale) {
+                        erasedIDs.insert(mark.id)
+                    }
+                    lastEraserPoint = point
+                } else {
+                    if activeMark == nil {
+                        let kind: BoardAnnotation.Kind = markupTool == .highlight ? .highlight : (markupTool == .circle ? .circle : .pen)
+                        let width = (kind == .highlight ? TrailLayout.boardHighlighterWidth : TrailLayout.boardPenWidth) * (boldMarkup ? 1.6 : 1)
+                        activeMark = BoardAnnotation(collectionID: collectionID, kind: kind, color: markupColor, width: width,
+                                                     points: [BoardPoint(frozen.world(value.startLocation))])
+                    }
+                    guard var mark = activeMark else { return }
+                    if mark.kind == .circle { mark.points = [mark.points[0], BoardPoint(point)] }
+                    else if let last = mark.points.last, hypot(last.point.x - point.x, last.point.y - point.y) * frozen.scale >= 1.5 {
+                        if mark.points.count == BoardAnnotation.maximumPoints {
+                            mark.points = stride(from: 0, to: mark.points.count, by: 2).map { mark.points[$0] }
+                        }
+                        mark.points.append(BoardPoint(point))
+                    }
+                    activeMark = mark
+                }
+            }.onEnded { _ in
+                defer { activeMark = nil; drawingViewport = nil; erasedIDs = []; lastEraserPoint = nil; cancelledMarkupGesture = false }
+                guard !cancelledMarkupGesture else { return }
+                if markupTool == .eraser {
+                    let removed = journal.boardAnnotations.filter { erasedIDs.contains($0.id) }
+                    if !removed.isEmpty { commitMarkup(BoardMarkupChange(before: removed, after: [])) }
+                } else if let mark = activeMark, mark.isValid,
+                          mark.kind != .circle || (mark.bounds.width * viewport.scale > 5 && mark.bounds.height * viewport.scale > 5) {
+                    commitMarkup(BoardMarkupChange(before: [], after: [mark]))
+                }
+            }
     }
 
     private func clampedZoom(_ value: CGFloat) -> CGFloat {
         min(TrailLayout.evidenceMaximumZoom, max(TrailLayout.evidenceMinimumZoom, value))
     }
     private func screen(_ point: CGPoint, size: CGSize) -> CGPoint {
-        CGPoint(x: (point.x - center.x) * scale + size.width / 2, y: (point.y - center.y) * scale + size.height / 2)
+        BoardViewport(center: center, scale: scale, size: size).screen(point)
     }
     private func world(_ point: CGPoint, size: CGSize) -> CGPoint {
-        CGPoint(x: (point.x - size.width / 2) / scale + center.x, y: (point.y - size.height / 2) / scale + center.y)
+        BoardViewport(center: center, scale: scale, size: size).world(point)
     }
     private func fit(size: CGSize) {
-        let box = EvidenceLayout.bounds(entries: entries, placements: placements)
+        var box = EvidenceLayout.bounds(entries: entries, placements: placements)
+        for mark in annotations { box = box.union(mark.bounds.insetBy(dx: -24, dy: -24)) }
         center = CGPoint(x: box.midX, y: box.midY)
         let horizontalPadding = min(TrailLayout.evidencePadding, size.width * 0.06)
         let verticalPadding = min(TrailLayout.evidencePadding, size.height * 0.08)

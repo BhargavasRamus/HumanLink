@@ -152,7 +152,9 @@ enum EvidenceLayout {
 
     static func bounds(entries: [Entry], placements: [UUID: BoardPlacement]) -> CGRect {
         var result = CGRect.null
-        for entry in entries {
+        // CGRect union can round differently with a different accumulation order.
+        // Stable bounds keep an identical graph in exactly the same position.
+        for entry in entries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             guard let placement = placements[entry.id], placement.isValid else { continue }
             result = result.union(cardRect(entry, at: placement).insetBy(dx: -24, dy: -24))
         }

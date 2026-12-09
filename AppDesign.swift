@@ -46,6 +46,7 @@ enum TrailTypography {
     static let boardBody = fixed(13)
     static let boardCaption = fixed(10, face: .medium)
     static let threadExplanation = fixed(12)
+    static let boardAnnotation = fixed(16)
 
     #if os(iOS)
     static func native(_ size: CGFloat, face: TrailFontFace = .regular) -> UIFont {
@@ -77,6 +78,8 @@ enum TrailPalette {
     static let boardPaper = Color(red: 0.98, green: 0.95, blue: 0.85)
     static let boardPhotoPaper = Color(red: 0.99, green: 0.98, blue: 0.93)
     static let boardShadow = Color(red: 0.19, green: 0.12, blue: 0.07)
+    static let boardNotePaper = Color(red: 1, green: 0.94, blue: 0.67)
+    static let boardHighlightOpacity = 0.3
     static let onAccent = Color.white
     static let selectionOpacity = 0.12
     static let ruleOpacity = 0.12
@@ -132,6 +135,10 @@ enum TrailLayout {
     static let evidenceInspectorWidth: CGFloat = 310
     static let evidenceMinimumZoom: CGFloat = 0.12
     static let evidenceMaximumZoom: CGFloat = 1.8
+    static let boardNoteWidth: CGFloat = 240
+    static let boardNoteHeight: CGFloat = 174
+    static let boardPenWidth: Double = 3
+    static let boardHighlighterWidth: Double = 22
     static let panelRadius: CGFloat = 12
     static let panelPadding: CGFloat = 16
     static let contentMaxWidth: CGFloat = 560

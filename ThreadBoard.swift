@@ -64,7 +64,7 @@ struct ThreadBoard: View {
                     }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background { TrailSurface(theme: theme) }
                 } else {
-                    EvidenceCanvas(journal: journal, entries: entries, threads: threads, selectedID: focusedID,
+                    EvidenceCanvas(journal: journal, entries: entries, threads: threads, collectionID: groupID, selectedID: focusedID,
                                    focusRequest: focusRequest, select: { focus($0, center: false) }, open: open,
                                    review: { editingThread = $0 }, connect: { source, target in
                         draft = ThreadDraft(source: source, target: target)

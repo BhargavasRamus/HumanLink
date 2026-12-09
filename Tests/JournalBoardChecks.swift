@@ -78,6 +78,7 @@ import CryptoKit
         precondition(approved.status == .aiApproved && approved.explanation == suggestion.explanation)
         precondition(EvidenceLayout.arrange(entries: entries, threads: journal.threads) == positions,
                      "Approval changes thread color without rearranging the story")
+        try checkMarkup(root: root.appendingPathComponent("markup"), keys: keys)
 
         if let index = CommandLine.arguments.firstIndex(of: "--render"), CommandLine.arguments.count > index + 1 {
             let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
@@ -86,6 +87,13 @@ import CryptoKit
             // Render the fixture with both confirmed and pending threads.
             journal.threads = threads
             journal.boardPlacements = [:]
+            let focal = EvidenceLayout.cardRect(entries[0], at: positions[entries[0].id]!).insetBy(dx: -25, dy: -18)
+            let circle = BoardAnnotation(kind: .circle, points: [BoardPoint(focal.origin), BoardPoint(CGPoint(x: focal.maxX, y: focal.maxY))])
+            let highlight = BoardAnnotation(kind: .highlight, color: .yellow, width: 22,
+                                           points: [BoardPoint(CGPoint(x: focal.minX + 40, y: focal.maxY - 65)), BoardPoint(CGPoint(x: focal.maxX - 40, y: focal.maxY - 65))])
+            let note = BoardAnnotation(kind: .note, points: [BoardPoint(CGPoint(x: box.maxX + 150, y: box.midY))],
+                                       text: "Follow the seasons. What changes in the story when the river rises?")
+            journal.boardAnnotations = [highlight, circle, note]
             let connection = ChatGPTConnection(credentials: BoardCheckCredentials(), legacyURL: nil)
             try render(ThreadBoard(journal: journal, chatGPT: connection, automaticGrouping: .constant(false),
                                    theme: .fieldJournal, initialEntryID: entries[0].id, openEntry: { _ in }),
@@ -94,7 +102,64 @@ import CryptoKit
                                    theme: .fieldJournal, initialEntryID: entries[0].id, openEntry: { _ in }),
                        size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("evidence-board-compact.png"))
         }
-        print("Passed: complete web layout, stable ordering, thread routes, upright labels, saved card positions, legacy migration and approval without rearrangement.")
+        print("Passed: complete web, stable layout, saved positions, markup persistence/migration, zoom coordinates, eraser sweeps, scoped undo/redo and unchanged approvals.")
+    }
+
+    @MainActor private static func checkMarkup(root: URL, keys: BoardCheckKeys) throws {
+        let journal = Journal(directory: root, keys: keys)
+        let source = Entry(), target = Entry()
+        let thread = JournalThread(sourceID: source.id, targetID: target.id, explanation: "A sample connection.", status: .aiRecommended)
+        journal.entries = [source, target]; journal.threads = [thread]; journal.save()
+        let vault = JournalVault(directory: root, cipher: JournalCipher(keys: keys))
+        let revision = try vault.load().stamps["links"]?.revision
+        let ink = BoardAnnotation(kind: .pen, points: [BoardPoint(CGPoint(x: -80, y: 40)), BoardPoint(CGPoint(x: 180, y: 40))])
+        let circle = BoardAnnotation(kind: .circle, points: [BoardPoint(.zero), BoardPoint(CGPoint(x: 200, y: 160))])
+        let otherCollection = UUID()
+        let note = BoardAnnotation(collectionID: otherCollection, kind: .note, points: [BoardPoint(CGPoint(x: 700, y: -200))], text: "An additional observation.")
+        var history = BoardMarkupHistory()
+        let draw = BoardMarkupChange(before: [], after: [ink, circle])
+        precondition(journal.applyBoardMarkup(draw)); history.record(draw)
+        precondition(journal.applyBoardMarkup(BoardMarkupChange(before: [], after: [note])))
+        precondition(ink.intersectsSweep(from: CGPoint(x: 50, y: -40), to: CGPoint(x: 50, y: 120), radius: 4),
+                     "Fast eraser movement must detect ink between pointer samples")
+        precondition(!circle.intersectsSweep(from: CGPoint(x: 100, y: 80), to: CGPoint(x: 105, y: 80), radius: 4),
+                     "A circle's center must remain empty for erasing")
+        precondition(circle.intersectsSweep(from: CGPoint(x: 195, y: 70), to: CGPoint(x: 205, y: 90), radius: 4))
+        precondition(note.intersectsSweep(from: CGPoint(x: 400, y: -200), to: CGPoint(x: 1000, y: -200), radius: 4))
+        let erase = BoardMarkupChange(before: [ink, circle], after: [])
+        precondition(journal.applyBoardMarkup(erase)); history.record(erase)
+        history.undo(in: journal)
+        precondition(journal.boardAnnotations.count == 3 && journal.boardAnnotations.contains(note))
+        history.redo(in: journal)
+        precondition(journal.boardAnnotations == [note], "Undo/redo must preserve unrelated collection markup")
+        history.undo(in: journal)
+        let moved = note.moved(dx: 230, dy: 70)
+        let move = BoardMarkupChange(before: [note], after: [moved])
+        precondition(journal.applyBoardMarkup(move)); history.record(move)
+        precondition(!history.canRedo, "A fresh action must invalidate the redo branch")
+        let restored = Journal(directory: root, keys: keys)
+        precondition(Set(restored.boardAnnotations.map(\.id)) == Set([ink.id, circle.id, note.id]))
+        precondition(restored.boardAnnotations.first { $0.id == note.id } == moved)
+        let originalLinks = try JournalVaultState.digest([thread]), restoredLinks = try JournalVaultState.digest(restored.threads)
+        precondition(restoredLinks == originalLinks, "Markup must not change connection content or approval status")
+        let savedRevision = try vault.load().stamps["links"]?.revision
+        precondition(savedRevision == revision, "Markup must not change the synced graph revision")
+        var invalid = ink; invalid.points[0].x = .nan
+        precondition(!journal.applyBoardMarkup(BoardMarkupChange(before: [], after: [invalid])))
+        var blank = note; blank.id = UUID(); blank.text = "  \n  "
+        precondition(!journal.applyBoardMarkup(BoardMarkupChange(before: [], after: [blank])))
+        // A stale undo must not overwrite a change made in another window.
+        precondition(!journal.applyBoardMarkup(BoardMarkupChange(before: [note], after: [])))
+        for zoom: CGFloat in [0.12, 0.5, 1, 1.8] {
+            let viewport = BoardViewport(center: CGPoint(x: 425, y: -260), scale: zoom, size: CGSize(width: 390, height: 800))
+            let point = CGPoint(x: -350, y: 800), roundTrip = viewport.world(viewport.screen(point))
+            precondition(hypot(roundTrip.x - point.x, roundTrip.y - point.y) < 0.0001)
+        }
+        var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(vault.load())) as! [String: Any]
+        legacy.removeValue(forKey: "boardAnnotations")
+        let migrated = try JSONDecoder().decode(JournalVaultState.self, from: JSONSerialization.data(withJSONObject: legacy))
+        let migratedLinks = try JournalVaultState.digest(migrated.archive.threads)
+        precondition(migrated.boardAnnotations.isEmpty && migratedLinks == originalLinks)
     }
 
     @MainActor static func landscape() throws -> Data {
