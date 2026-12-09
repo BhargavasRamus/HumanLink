@@ -425,7 +425,7 @@ private struct EvidencePaperCard: View {
     let count: Int
     let selected: Bool
     let cloudOnly: Bool
-    private var photo: CGImage? { entry.images.first.flatMap { BoardThumbnailCache.shared.image($0) } }
+    private var photo: CGImage? { entry.allImages.first.flatMap { BoardThumbnailCache.shared.image($0) } }
 
     var body: some View {
         let size = EvidenceLayout.cardSize(entry)
@@ -442,8 +442,8 @@ private struct EvidencePaperCard: View {
                 Text(entry.question).font(TrailTypography.boardBody).lineLimit(photo == nil ? 3 : 1)
                     .foregroundStyle(TrailTheme.mutedInk)
             }
-            if photo == nil, !entry.bodyText.isEmpty, !cloudOnly {
-                Text(JournalThread.oneLine(entry.bodyText)).font(TrailTypography.boardBody)
+            if photo == nil, !entry.allBodyText.isEmpty, !cloudOnly {
+                Text(JournalThread.oneLine(entry.allBodyText)).font(TrailTypography.boardBody)
                     .foregroundStyle(TrailTheme.mutedInk.opacity(0.85)).lineLimit(2)
             }
             Spacer(minLength: 0)
@@ -458,7 +458,7 @@ private struct EvidencePaperCard: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .foregroundStyle(TrailTheme.ink)
         .background {
-            ClippedPaper().fill(entry.images.isEmpty ? TrailPalette.boardPaper : TrailPalette.boardPhotoPaper)
+            ClippedPaper().fill(entry.allImages.isEmpty ? TrailPalette.boardPaper : TrailPalette.boardPhotoPaper)
                 .shadow(color: TrailPalette.boardShadow.opacity(0.38), radius: 7, x: 3, y: 5)
         }
         .overlay { ClippedPaper().strokeBorderColor(selected ? TrailPalette.confirmedThread : TrailTheme.ink.opacity(0.18), width: selected ? 2 : 0.7) }

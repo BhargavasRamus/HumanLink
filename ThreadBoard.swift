@@ -47,7 +47,7 @@ struct ThreadBoard: View {
         return entries.filter { entry in
             entry.id != focusedID && !journal.isCloudOnly(entry.id) &&
             !journal.threads.contains(where: { $0.connects(focusedID, entry.id) }) &&
-            !JournalThread.oneLine(entry.title + " " + entry.question + " " + entry.bodyText).isEmpty
+            !JournalThread.oneLine(entry.title + " " + entry.question + " " + entry.allBodyText).isEmpty
         }
     }
     var body: some View {

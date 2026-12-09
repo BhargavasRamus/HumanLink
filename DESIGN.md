@@ -69,7 +69,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Toolbar side padding | 8 pt | Shared on both sides |
 | Toolbar gaps | 6 pt wide; 2 pt compact | Wide labels collapse to recognizable icons |
 | Compact touch targets | At least 44 x 44 pt | Keep accessible names for icon-only controls |
-| Toolbar order | Note details, input mode, current tool/style, image, undo, more, new note | Omit More in compact mode; secondary actions remain in details/image menus |
+| Toolbar order | Note details, pages, input mode, current tool/style, image, undo, more, new note | Omit More in compact mode; secondary actions remain in details/image menus |
 | Note details | Popover anchored to the title/document button | Title, question, group and AI grouping appear only when opened |
 | Writing settings | Popover anchored to the pen button | Tool, color and thickness appear only when opened |
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
@@ -114,6 +114,7 @@ Library search stays local. A failed save exposes a retry action, and a journal 
 
 Storage & Privacy shows the number of full local note copies and an iCloud recovery section. Direct iCloud record or zone deletion pauses sync and preserves downloaded notes. Restore iCloud from This Device confirms the upload count before rebuilding cloud copies and resuming sync. Explain that notes never downloaded cannot be restored from this device. Keep recovery controls outside the editor toolbar.
 
+- A note contains ordered sheets, each with its own text, paragraph presets, images and ink in the existing paper coordinates. The Pages menu shows the current page/count, adds a sheet and navigates between sheets; Add Page also appears below the paper. New Note remains a separate visible action. Changing sheets resets the viewport and native editor/ink history. Clearing affects the current sheet. PDF export emits every sheet in order, including blank sheets, with page numbers. Existing long pages retain their full height.
 - Keep frequent actions in the floating toolbar. Use a native segmented picker for Write/Type on wide screens, and the compact mode menu on small screens. Put metadata and detailed settings in anchored popovers.
 - Give the journal its character through warm linen, ivory paper, a restrained cover edge and a soft paper shadow. Keep the red-thread board's cork, pins and relationship colors distinct. Glass belongs to the controls; the writing surface stays opaque.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.

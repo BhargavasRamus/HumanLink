@@ -307,7 +307,7 @@ private struct ChatGPTStore: Codable {
         let token = try await accessToken()
         let payload: [String: Any] = [
             "title": String(entry.title.prefix(1000)), "question": String(entry.question.prefix(3000)),
-            "typed_notes": String(entry.bodyText.prefix(12000)),
+            "typed_notes": String(entry.allBodyText.prefix(12000)),
             "groups": groups.map { ["id": $0.id.uuidString, "name": $0.name] }
         ]
         let result = try await responseText(payload: payload,
@@ -325,7 +325,7 @@ private struct ChatGPTStore: Codable {
         let token = try await accessToken()
         func note(_ entry: Entry) -> [String: String] {
             ["id": entry.id.uuidString, "title": String(entry.title.prefix(300)),
-             "question": String(entry.question.prefix(600)), "typed_notes": String(entry.bodyText.prefix(2400))]
+             "question": String(entry.question.prefix(600)), "typed_notes": String(entry.allBodyText.prefix(2400))]
         }
         let payload: [String: Any] = ["source_note": note(entry), "candidate_notes": candidates.map(note)]
         let result = try await responseText(payload: payload,

@@ -69,7 +69,7 @@ struct AIThreadSuggestion {
 
 extension Entry {
     var threadTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled field note" : title }
-    var threadTextSnapshot: [String] { [title, question, bodyText] }
+    var threadTextSnapshot: [String] { [title, question, allBodyText] }
 }
 
 extension Journal {

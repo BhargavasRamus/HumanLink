@@ -1,9 +1,37 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+import PencilKit
 #else
 import AppKit
 #endif
+
+// Each sheet owns its text, photos and drawing in the same journal coordinates.
+struct JournalNotePage: Codable, Identifiable {
+    static let maximumPages = 128
+    var id = UUID()
+    var ink = Data()
+    var desktopInk: [InkStroke] = []
+    var images: [JournalImage] = []
+    var bodyText = ""
+    var bodyParagraphStyles: [JournalParagraphRole] = []
+
+    var paperHeight: CGFloat {
+        max(JournalTypography.pageHeight(for: bodyText, roles: bodyParagraphStyles, images: images), inkPageHeight)
+    }
+    var inkPageHeight: CGFloat {
+        var inkBottom: CGFloat = desktopInk.map { stroke in
+            CGFloat((stroke.points.map(\.y).max() ?? 0) + stroke.appearance.width / 2)
+        }.max() ?? 0
+        #if os(iOS)
+        if !ink.isEmpty, let drawing = try? PKDrawing(data: ink), !drawing.bounds.isEmpty {
+            inkBottom = max(inkBottom, drawing.bounds.maxY)
+        }
+        #endif
+        return ceil((inkBottom + TrailLayout.textBottom) / TrailLayout.lineHeight) * TrailLayout.lineHeight
+    }
+    var isBlank: Bool { bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ink.isEmpty && desktopInk.isEmpty && images.isEmpty }
+}
 
 struct JournalImage: Codable, Identifiable {
     var id = UUID()

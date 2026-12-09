@@ -26,7 +26,7 @@ struct EvidenceRoute: Identifiable {
 
 enum EvidenceLayout {
     static func cardSize(_ entry: Entry) -> CGSize {
-        CGSize(width: TrailLayout.evidenceCardWidth, height: entry.images.isEmpty ? TrailLayout.evidenceTextHeight : TrailLayout.evidencePhotoHeight)
+        CGSize(width: TrailLayout.evidenceCardWidth, height: entry.allImages.isEmpty ? TrailLayout.evidenceTextHeight : TrailLayout.evidencePhotoHeight)
     }
     static func cardRect(_ entry: Entry, at placement: BoardPlacement) -> CGRect {
         let size = cardSize(entry)

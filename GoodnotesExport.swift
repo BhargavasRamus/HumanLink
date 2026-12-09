@@ -39,31 +39,38 @@ struct GoodnotesDocument: FileDocument {
                 kCGPDFContextTitle as String: entry?.title ?? "The Human Trail - \(theme.title)",
                 kCGPDFContextCreator as String: "The Human Trail"
               ] as CFDictionary) else { throw ExportError.renderingFailed }
-        let renderer = ImageRenderer(content: GoodnotesPage(entry: entry, theme: theme)
-            .environment(\.colorScheme, .light)
-            .environment(\.displayScale, 2))
-        var rendered = false
-        renderer.render(rasterizationScale: 2) { size, draw in
-            guard size.width > 0, size.height > 0 else { return }
-            var box = CGRect(origin: .zero, size: size)
-            let mediaBox = withUnsafeBytes(of: &box) { Data($0) }
-            context.beginPDFPage([kCGPDFContextMediaBox as String: mediaBox] as CFDictionary)
-            draw(context)
-            context.endPDFPage()
-            rendered = true
+        let pages: [JournalNotePage?] = entry.map { $0.pages.map(Optional.some) } ?? [nil]
+        for (index, page) in pages.enumerated() {
+            let renderer = ImageRenderer(content: GoodnotesPage(entry: entry, page: page,
+                                                               pageNumber: index + 1, pageCount: pages.count, theme: theme)
+                .environment(\.colorScheme, .light)
+                .environment(\.displayScale, 2))
+            var rendered = false
+            renderer.render(rasterizationScale: 2) { size, draw in
+                guard size.width > 0, size.height > 0 else { return }
+                var box = CGRect(origin: .zero, size: size)
+                let mediaBox = withUnsafeBytes(of: &box) { Data($0) }
+                context.beginPDFPage([kCGPDFContextMediaBox as String: mediaBox] as CFDictionary)
+                draw(context)
+                context.endPDFPage()
+                rendered = true
+            }
+            guard rendered else { context.closePDF(); throw ExportError.renderingFailed }
         }
         context.closePDF()
-        guard rendered else { throw ExportError.renderingFailed }
         return data as Data
     }
 }
 
 private struct GoodnotesPage: View {
     let entry: Entry?
+    let page: JournalNotePage?
+    let pageNumber: Int
+    let pageCount: Int
     let theme: TrailTheme
 
     var body: some View {
-        let paperHeight = entry?.paperHeight ?? TrailLayout.minimumPageHeight
+        let paperHeight = page?.paperHeight ?? TrailLayout.minimumPageHeight
         VStack(alignment: .leading, spacing: 22) {
             HStack {
                 FolioLabel(title: "THE HUMAN TRAIL", color: theme.accent)
@@ -82,15 +89,15 @@ private struct GoodnotesPage: View {
             .frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
             ZStack {
                 JournalPaper(theme: theme)
-                if let entry {
-                    ForEach(entry.images) { image in
+                if let page {
+                    ForEach(page.images) { image in
                         JournalImageContent(image: image)
                             .position(x: image.x + image.width / 2, y: image.y + image.height / 2)
                     }
-                    JournalTypedContent(text: entry.bodyText, roles: entry.bodyParagraphStyles, images: entry.images, pageHeight: paperHeight)
-                    JournalStrokeDrawing(strokes: entry.desktopInk)
+                    JournalTypedContent(text: page.bodyText, roles: page.bodyParagraphStyles, images: page.images, pageHeight: paperHeight)
+                    JournalStrokeDrawing(strokes: page.desktopInk)
                     #if os(iOS)
-                    if !entry.ink.isEmpty, let drawing = try? PKDrawing(data: entry.ink) {
+                    if !page.ink.isEmpty, let drawing = try? PKDrawing(data: page.ink) {
                         Image(uiImage: drawing.image(from: CGRect(x: 0, y: 0, width: TrailLayout.pageWidth, height: paperHeight), scale: 2))
                             .resizable().frame(width: TrailLayout.pageWidth, height: paperHeight)
                     }
@@ -103,7 +110,11 @@ private struct GoodnotesPage: View {
                 RoundedRectangle(cornerRadius: TrailLayout.paperCornerRadius)
                     .strokeBorder(TrailTheme.ink.opacity(TrailPalette.paperBorderOpacity), lineWidth: TrailLayout.paperBorderWidth)
             }
-            FolioLabel(title: "FIELD NOTES  /  OBSERVE. QUESTION. CONNECT.")
+            HStack {
+                FolioLabel(title: "FIELD NOTES  /  OBSERVE. QUESTION. CONNECT.")
+                Spacer()
+                if entry != nil { FolioLabel(title: "PAGE \(pageNumber) OF \(pageCount)") }
+            }
         }
         .padding(TrailLayout.exportMargin)
         .frame(width: TrailLayout.pageWidth + 2 * TrailLayout.exportMargin)

@@ -14,11 +14,11 @@ for platform in macOS 'iOS Simulator'; do
         exit 1
     fi
 done
-for check in JournalProductionChecks JournalInteractionChecks JournalBoardChecks JournalThreadChecks JournalStorageChecks JournalExportChecks; do
+for check in JournalProductionChecks JournalInteractionChecks JournalBoardChecks JournalThreadChecks JournalStorageChecks JournalPageChecks JournalExportChecks; do
     echo "Checking ${check}…"
     xcrun swiftc -D EXPORT_CHECK -parse-as-library -module-cache-path "$CHECK_ROOT/ModuleCache" \
         "${SOURCES[@]}" "$PROJECT_ROOT/Tests/$check.swift" -o "$CHECK_ROOT/$check"
-    if [ "$check" = JournalExportChecks ]; then
+    if [ "$check" = JournalExportChecks ] || [ "$check" = JournalPageChecks ]; then
         "$CHECK_ROOT/$check" "$CHECK_ROOT/Exports"
     else
         "$CHECK_ROOT/$check"

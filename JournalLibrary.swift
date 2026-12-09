@@ -25,21 +25,21 @@ enum JournalSearch {
         let tokens = query.split(whereSeparator: \.isWhitespace)
         guard !tokens.isEmpty else { return true }
         let group = groups.first { $0.id == entry.groupID }?.name ?? ""
-        let text = [entry.title, entry.question, entry.bodyText, group].joined(separator: " ")
+        let text = [entry.title, entry.question, entry.allBodyText, group].joined(separator: " ")
         return tokens.allSatisfy { text.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 }
 
 extension Entry {
     var isBlank: Bool {
-        JournalThread.oneLine(title + question + bodyText).isEmpty && ink.isEmpty && photoInk.isEmpty &&
-        desktopInk.isEmpty && desktopPhotoInk.isEmpty && images.isEmpty && photo == nil
+        JournalThread.oneLine(title + question + allBodyText).isEmpty && ink.isEmpty && photoInk.isEmpty &&
+        desktopInk.isEmpty && desktopPhotoInk.isEmpty && images.isEmpty && photo == nil && continuationPages.allSatisfy(\.isBlank)
     }
     var libraryPreview: String {
         let question = JournalThread.oneLine(question)
         if !question.isEmpty { return question }
-        let text = JournalThread.oneLine(bodyText)
-        return text.isEmpty ? (images.isEmpty ? "A new observation awaits" : "\(images.count) \(images.count == 1 ? "image" : "images") on the page") : text
+        let text = JournalThread.oneLine(allBodyText)
+        return text.isEmpty ? (allImages.isEmpty ? "A new observation awaits" : "\(allImages.count) \(allImages.count == 1 ? "image" : "images") on the page") : text
     }
 }
 
@@ -220,7 +220,7 @@ private struct JournalLibraryRow: View {
     let theme: TrailTheme
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: entry.images.isEmpty ? "doc.text" : "photo.on.rectangle")
+            Image(systemName: entry.allImages.isEmpty ? "doc.text" : "photo.on.rectangle")
                 .foregroundStyle(theme.accent).frame(width: 24).padding(.top, 2)
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.threadTitle).font(TrailTypography.action).lineLimit(2)
