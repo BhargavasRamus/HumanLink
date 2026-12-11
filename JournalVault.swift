@@ -147,8 +147,11 @@ struct JournalSyncPayload: Codable {
     var group: JournalGroup?
     var links: [JournalLinkRevision]?
     var deletedEntryID: UUID?
+    var trashedEntry: JournalTrashedEntry?
+    var restoredEntryID: UUID?
     var name: String {
         if let deletedEntryID { return "entry.\(deletedEntryID.uuidString)" }
+        if let trashedEntry { return "entry.\(trashedEntry.id.uuidString)" }
         if let entry { return "entry.\(entry.id.uuidString)" }
         if links != nil { return "links" }
         return "group.\(group!.id.uuidString)"
@@ -158,10 +161,14 @@ struct JournalSyncPayload: Codable {
               modifiedAt <= Date().addingTimeInterval(24 * 60 * 60) else {
             throw JournalStorageError.invalidData("A cloud revision has an invalid device timestamp. Correct that device's clock and retry sync.")
         }
-        guard [entry != nil, group != nil, links != nil, deletedEntryID != nil].filter({ $0 }).count == 1, self.name == name else {
+        guard [entry != nil, group != nil, links != nil, deletedEntryID != nil, trashedEntry != nil].filter({ $0 }).count == 1, self.name == name else {
             throw JournalStorageError.problem("An iCloud record could not be verified. Local notes were kept.")
         }
         if let entry { try JournalSecurityLimits.validate(entry) }
+        if let trashedEntry { try trashedEntry.validate() }
+        if let restoredEntryID, deletedEntryID == nil || restoredEntryID == deletedEntryID {
+            throw JournalStorageError.invalidData("A restored note has an invalid original identity.")
+        }
         if let group, group.name.count > 80 { throw JournalStorageError.invalidData("The synced group name is too long.") }
         if let links {
             guard links.count <= 100_000, Set(links.map(\.id)).count == links.count,
@@ -221,6 +228,8 @@ struct JournalVaultState: Codable {
     var legacyCleanupPending = false
     var linkRevisions: [UUID: JournalLinkRevision] = [:]
     var deletedEntries: Set<UUID> = []
+    var trashedEntries: [UUID: JournalTrashedEntry] = [:]
+    var restoredEntries: [UUID: UUID] = [:]
     var cloudRecoveryNeeded = false
     var boardPlacements: [UUID: BoardPlacement] = [:]
     var quarantinedRecords: Set<String> = []
@@ -238,9 +247,18 @@ struct JournalVaultState: Codable {
     }
 
     mutating func reconcile(now: Date = Date()) throws {
+        remapRestoredLinks(now: now)
+        for id in Array(trashedEntries.keys) where trashedEntries[id]!.expiresAt <= now { trashedEntries.removeValue(forKey: id) }
         for id in deletedEntries {
             removeEntryContent(id, now: now)
-            try track(name: "entry.\(id.uuidString)", digest: Self.digest(["deletedEntryID": id.uuidString]), now: now)
+            if let item = trashedEntries[id] {
+                if !unloadedEntries.contains(id) {
+                    try item.validate()
+                    try track(name: "entry.\(id.uuidString)", digest: Self.digest(item), now: now)
+                }
+            } else {
+                try track(name: "entry.\(id.uuidString)", digest: Self.digest(deletionMarker(id)), now: now)
+            }
         }
         try reconcileLinks(now: now)
         for entry in archive.entries where !cloudOnly.contains(entry.id) && !unloadedEntries.contains(entry.id) {
@@ -262,7 +280,11 @@ struct JournalVaultState: Codable {
     func payload(name: String) -> JournalSyncPayload? {
         guard let stamp = stamps[name] else { return nil }
         if let id = deletedEntries.first(where: { "entry.\($0.uuidString)" == name }) {
-            return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, deletedEntryID: id)
+            if let item = trashedEntries[id] {
+                guard !unloadedEntries.contains(id) else { return nil }
+                return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, trashedEntry: item)
+            }
+            return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, deletedEntryID: id, restoredEntryID: restoredEntries[id])
         }
         if name == "links" {
             return JournalSyncPayload(revision: stamp.revision, modifiedAt: stamp.modifiedAt, links: orderedLinks)
@@ -283,16 +305,74 @@ struct JournalVaultState: Codable {
         // Deletion wins over stale offline edits. The same encrypted cloud record
         // is replaced with a content-free marker, so attachments aren't retained.
         if let id = remote.deletedEntryID {
+            if let replacement = remote.restoredEntryID {
+                restoredEntries[id] = [restoredEntries[id], replacement].compactMap { $0 }.min { $0.uuidString < $1.uuidString }
+            }
+            remapRestoredLinks(now: remote.modifiedAt)
+            trashedEntries.removeValue(forKey: id)
             deletedEntries.insert(id)
             removeEntryContent(id, now: remote.modifiedAt)
             stamps[name] = JournalSyncStamp(revision: remote.revision, baseRevision: remote.revision,
-                digest: try Self.digest(["deletedEntryID": id.uuidString]), modifiedAt: remote.modifiedAt, pending: false)
+                digest: try Self.digest(remote.restoredEntryID.map { ["deletedEntryID": id.uuidString, "restoredEntryID": $0.uuidString] } ?? ["deletedEntryID": id.uuidString]), modifiedAt: remote.modifiedAt, pending: false)
+            materializeLinks()
+            try reconcile()
+            return false
+        }
+        if var item = remote.trashedEntry {
+            let id = item.id
+            // Permanent markers also consume a restored Trash record. Restoration
+            // creates a fresh note ID, so no stale device can undo that decision.
+            if deletedEntries.contains(id), trashedEntries[id] == nil {
+                stamps[name]?.baseRevision = remote.revision
+                stamps[name]?.pending = true
+                return false
+            }
+            let local = stamps[name]
+            if let previous = trashedEntries[id] { item.deletedAt = min(item.deletedAt, previous.deletedAt) }
+            if local?.revision == remote.revision, !forceDownload {
+                stamps[name]?.baseRevision = remote.revision
+                stamps[name]?.pending = false
+                return false
+            }
+            if trashedEntries[id] != nil, let local, local.revision != remote.revision, local.seenRevisions.contains(remote.revision) {
+                stamps[name]?.baseRevision = remote.revision
+                stamps[name]?.pending = true
+                return false
+            }
+            if trashedEntries[id] != nil, let local, !local.pending, remote.modifiedAt < local.modifiedAt {
+                trashedEntries[id]?.deletedAt = item.deletedAt
+                preserveTrashCopy(item.entry, revision: remote.revision, deletedAt: item.deletedAt)
+                stamps[name]?.seenRevisions.insert(remote.revision)
+                stamps[name]?.baseRevision = remote.revision
+                stamps[name]?.pending = true
+                try reconcile()
+                return false
+            }
+            if let local, local.revision != remote.revision, local.baseRevision != remote.revision,
+               let body = payload(name: name)?.entry ?? trashedEntries[id]?.entry,
+               try Self.digest(body) != Self.digest(item.entry) {
+                preserveTrashCopy(body, revision: local.revision, deletedAt: item.deletedAt)
+            }
+            trashedEntries[id] = item
+            deletedEntries.insert(id)
+            unloadedEntries.remove(id)
+            removeEntryContent(id, now: remote.modifiedAt)
+            stamps[name] = JournalSyncStamp(revision: remote.revision, baseRevision: remote.revision,
+                digest: try Self.digest(remote.trashedEntry!), modifiedAt: remote.modifiedAt, pending: false,
+                seenRevisions: (local?.seenRevisions ?? []).union(local.map { [$0.revision] } ?? []))
             try reconcile()
             return false
         }
         if let id = remote.entry?.id, deletedEntries.contains(id) {
+            if let item = trashedEntries[id], let entry = remote.entry, let local = stamps[name],
+               local.revision != remote.revision, local.baseRevision != remote.revision,
+               !local.seenRevisions.contains(remote.revision), try Self.digest(item.entry) != Self.digest(entry) {
+                preserveTrashCopy(entry, revision: remote.revision, deletedAt: item.deletedAt)
+            }
+            stamps[name]?.seenRevisions.insert(remote.revision)
             stamps[name]?.baseRevision = remote.revision
             stamps[name]?.pending = true
+            try reconcile()
             return false
         }
         let local = stamps[name]
@@ -369,11 +449,91 @@ struct JournalVaultState: Codable {
         archive.entries.removeAll { $0.id == id }
         archive.threads.removeAll { $0.sourceID == id || $0.targetID == id }
         cloudOnly.remove(id)
+        guard trashedEntries[id] == nil else { return }
         unloadedEntries.remove(id)
         diskEntries.removeValue(forKey: id)
         lastOpened.removeValue(forKey: id)
+        boardPlacements.removeValue(forKey: id)
+        guard restoredEntries[id] == nil else { return }
         for link in Array(linkRevisions.values) where link.thread?.sourceID == id || link.thread?.targetID == id {
-            linkRevisions[link.id] = JournalLinkRevision(id: link.id, modifiedAt: now, thread: nil)
+            linkRevisions[link.id] = JournalLinkRevision(id: link.id, modifiedAt: max(now, link.modifiedAt.addingTimeInterval(0.001)), thread: nil)
+        }
+    }
+
+    mutating func moveToTrash(_ id: UUID, now: Date = Date()) throws {
+        guard !deletedEntries.contains(id), !cloudOnly.contains(id), !unloadedEntries.contains(id),
+              let entry = archive.entries.first(where: { $0.id == id }) else {
+            throw JournalStorageError.problem("Download this note before moving it to Trash so its full contents can be restored.")
+        }
+        trashedEntries[id] = JournalTrashedEntry(entry: entry, deletedAt: now)
+        deletedEntries.insert(id)
+        try reconcile(now: now)
+    }
+
+    mutating func restoreFromTrash(_ id: UUID, now: Date = Date()) throws -> UUID? {
+        guard let item = trashedEntries[id], item.expiresAt > now else { try reconcile(now: now); return nil }
+        guard !unloadedEntries.contains(id) else { throw JournalStorageError.problem("The trashed note could not be read. Please try restoring it again.") }
+        var entry = item.entry
+        entry.id = UUID()
+        archive.entries.append(entry)
+        restoredEntries[id] = entry.id
+        remapRestoredLinks(now: now)
+        if let placement = boardPlacements[id] { boardPlacements[entry.id] = placement }
+        trashedEntries.removeValue(forKey: id)
+        removeEntryContent(id, now: now)
+        materializeLinks()
+        try reconcile(now: now)
+        return entry.id
+    }
+
+    private func deletionMarker(_ id: UUID) -> [String: String] {
+        var marker = ["deletedEntryID": id.uuidString]
+        if let replacement = restoredEntries[id] { marker["restoredEntryID"] = replacement.uuidString }
+        return marker
+    }
+
+    private mutating func preserveTrashCopy(_ body: Entry, revision: UUID, deletedAt: Date) {
+        guard revision != body.id, !deletedEntries.contains(revision), !archive.entries.contains(where: { $0.id == revision }) else { return }
+        var copy = body
+        copy.id = revision
+        copy.title = String((copy.threadTitle + " (conflict copy)").prefix(4_000))
+        trashedEntries[copy.id] = JournalTrashedEntry(entry: copy, deletedAt: deletedAt)
+        deletedEntries.insert(copy.id)
+        remapTrashLinks(from: body.id, to: copy.id, now: Date())
+    }
+
+    private func restoredID(_ original: UUID) -> UUID {
+        var id = original
+        var visited: Set<UUID> = []
+        while let next = restoredEntries[id], visited.insert(id).inserted { id = next }
+        return id
+    }
+
+    private func remappedThread(_ thread: JournalThread) -> JournalThread {
+        var copy = JournalThread(sourceID: restoredID(thread.sourceID), targetID: restoredID(thread.targetID),
+                                 explanation: thread.explanation, status: thread.status)
+        copy.id = thread.id
+        return copy
+    }
+
+    private mutating func remapRestoredLinks(now: Date) {
+        guard !restoredEntries.isEmpty else { return }
+        archive.threads = archive.threads.map(remappedThread)
+        for link in Array(linkRevisions.values) {
+            guard let thread = link.thread else { continue }
+            let mapped = remappedThread(thread)
+            guard mapped.sourceID != thread.sourceID || mapped.targetID != thread.targetID else { continue }
+            linkRevisions[link.id] = JournalLinkRevision(id: link.id, modifiedAt: max(now, link.modifiedAt.addingTimeInterval(0.001)), thread: mapped)
+        }
+    }
+
+    private mutating func remapTrashLinks(from old: UUID, to restored: UUID, now: Date) {
+        for link in Array(linkRevisions.values) {
+            guard let thread = link.thread, thread.sourceID == old || thread.targetID == old else { continue }
+            let copy = JournalThread(sourceID: thread.sourceID == old ? restored : thread.sourceID,
+                                     targetID: thread.targetID == old ? restored : thread.targetID,
+                                     explanation: thread.explanation, status: thread.status)
+            linkRevisions[copy.id] = JournalLinkRevision(id: copy.id, modifiedAt: now, thread: copy)
         }
     }
 
@@ -420,6 +580,7 @@ struct JournalVaultState: Codable {
             }
             linkRevisions[incoming.id] = incoming
         }
+        remapRestoredLinks(now: remote.modifiedAt)
         let mergedDigest = try Self.digest(orderedLinks)
         let remoteDigest = try Self.digest(links.sorted { $0.id.uuidString < $1.id.uuidString })
         let pending = mergedDigest != remoteDigest
@@ -447,7 +608,7 @@ extension JournalVaultState {
     private enum CodingKeys: String, CodingKey {
         case boardAnnotations
         case archive, stamps, cloudOnly, lastOpened, account, syncEnabled, cloudKeyID, changeToken, lastSync
-        case cloudRecoveryNeeded, diskEntries, lastBackup, cloudPolicyEpoch
+        case cloudRecoveryNeeded, diskEntries, lastBackup, cloudPolicyEpoch, trashedEntries, restoredEntries
         case legacyCleanupPending, linkRevisions, boardPlacements, deletedEntries, quarantinedRecords
     }
     init(from decoder: Decoder) throws {
@@ -469,6 +630,8 @@ extension JournalVaultState {
         linkRevisions = try values.decodeIfPresent([UUID: JournalLinkRevision].self, forKey: .linkRevisions) ?? [:]
         boardAnnotations = (try values.decodeIfPresent([BoardAnnotation].self, forKey: .boardAnnotations) ?? []).filter(\.isValid)
         deletedEntries = try values.decodeIfPresent(Set<UUID>.self, forKey: .deletedEntries) ?? []
+        trashedEntries = try values.decodeIfPresent([UUID: JournalTrashedEntry].self, forKey: .trashedEntries) ?? [:]
+        restoredEntries = try values.decodeIfPresent([UUID: UUID].self, forKey: .restoredEntries) ?? [:]
         quarantinedRecords = try values.decodeIfPresent(Set<String>.self, forKey: .quarantinedRecords) ?? []
         boardPlacements = (try values.decodeIfPresent([UUID: BoardPlacement].self, forKey: .boardPlacements) ?? [:]).filter { $0.value.isValid }
     }
@@ -545,7 +708,7 @@ struct JournalVault {
         return try evictMemory(state, keeping: nil)
     }
     @discardableResult func save(_ input: JournalVaultState) throws -> JournalVaultState {
-        guard input.archive.entries.count <= 20_000 else { throw JournalStorageError.problem("This journal has reached its safe index limit.") }
+        guard input.archive.entries.count + input.trashedEntries.count <= 20_000 else { throw JournalStorageError.problem("This journal has reached its safe index limit.") }
         _ = try cipher.keys.key(id: Self.localKeyID, synchronizable: false, create: true)
         var state = input
         var manifest = input
@@ -565,7 +728,22 @@ struct JournalVault {
             }
             manifest.archive.entries[index] = entry.storageSummary
         }
-        let ids = Set(state.archive.entries.map(\.id))
+        for id in state.trashedEntries.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            let item = state.trashedEntries[id]!
+            if !state.unloadedEntries.contains(id) {
+                let revision = state.stamps["entry.\(id.uuidString)"]?.revision ?? UUID()
+                let url = bodyURL(id, revision)
+                if state.diskEntries[id] != revision || !FileManager.default.fileExists(atPath: url.path) {
+                    try item.validate()
+                    let bytes = try cipher.seal(JSONEncoder().encode(item.entry), keyID: Self.localKeyID, cloud: false,
+                                                context: "humantrail.entry.v1.\(id).\(revision)")
+                    try JournalProtectedFiles.write(bytes, to: url)
+                }
+                state.diskEntries[id] = revision
+            }
+            manifest.trashedEntries[id] = item.summary
+        }
+        let ids = Set(state.archive.entries.map(\.id)).union(state.trashedEntries.keys)
         state.diskEntries = state.diskEntries.filter { ids.contains($0.key) && !state.cloudOnly.contains($0.key) }
         manifest.diskEntries = state.diskEntries
         let encoded = try JSONEncoder().encode(manifest)
@@ -595,6 +773,12 @@ struct JournalVault {
             let size = try JSONEncoder().encode(entry).count
             if used + size <= Self.residentBudget || entry.id == keeping { used += size }
             else { state.archive.entries[index] = entry.storageSummary; state.unloadedEntries.insert(entry.id) }
+        }
+        for id in state.trashedEntries.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard let item = state.trashedEntries[id], state.diskEntries[id] != nil, !state.unloadedEntries.contains(id) else { continue }
+            let size = try JSONEncoder().encode(item.entry).count
+            if used + size <= Self.residentBudget { used += size }
+            else { state.trashedEntries[id] = item.summary; state.unloadedEntries.insert(id) }
         }
         return state
     }

@@ -246,7 +246,7 @@ struct JournalView: View {
                            theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
                            showThreads: { sheet = .threads }, showChatGPT: { sheet = .chatGPT },
                            showStorage: { sheet = .storage }, deleteNote: requestDeletion,
-                           showSuggestions: { sheet = .suggestions }, shelf: $shelf)
+                           showSuggestions: { sheet = .suggestions }, shelf: $shelf, showTrash: { sheet = .trash })
                 .navigationTitle("The Human Trail")
                 .navigationSplitViewColumnWidth(min: TrailLayout.sidebarMinWidth, ideal: TrailLayout.sidebarIdealWidth,
                                                 max: TrailLayout.sidebarMaxWidth)
@@ -289,16 +289,16 @@ struct JournalView: View {
         .onChange(of: journal.entries.map(\.id)) { _, ids in
             if let selected, !ids.contains(selected) { self.selected = nil; columns = .all }
         }
-        .alert("Delete this note?", isPresented: Binding(
+        .alert("Move this note to Trash?", isPresented: Binding(
             get: { noteToDelete != nil }, set: { if !$0 { noteToDelete = nil } }
         )) {
-            Button("Delete Note", role: .destructive) {
-                if let noteToDelete { journal.deleteEntry(noteToDelete.id) }
+            Button("Move to Trash", role: .destructive) {
+                if let noteToDelete { Task { await journal.moveEntryToTrash(noteToDelete.id) } }
                 noteToDelete = nil
             }
             Button("Cancel", role: .cancel) { noteToDelete = nil }
         } message: {
-            Text("\(noteToDelete?.threadTitle ?? "This note"), its text, images, ink and connections will be permanently deleted. If iCloud sync is enabled, the deletion will sync to your other devices.")
+            Text("\(noteToDelete?.threadTitle ?? "This note") can be restored from Trash for 30 days. Its pages, images and ink will be kept. Trash syncs when iCloud sync is enabled.")
         }
         .focusedSceneValue(\.journalActions, journal.isReady ? JournalWindowActions(
             newNote: newNote, showThreads: { sheet = .threads }, showStorage: { sheet = .storage },
@@ -364,6 +364,13 @@ struct JournalView: View {
             case .groups: JournalGroupManager(journal: journal)
             case .chatGPT: ChatGPTSettings(connection: chatGPT, automatic: $autoGrouping)
             case .storage: JournalStorageSettings(journal: journal)
+            case .trash:
+                JournalTrashView(journal: journal) { id in
+                    scope = .all
+                    shelf = .all
+                    search = ""
+                    selected = id
+                }
             case .suggestions:
                 JournalSuggestionScreen(journal: journal, connection: chatGPT, automaticGrouping: $autoGrouping, theme: theme) { id in
                     scope = .all

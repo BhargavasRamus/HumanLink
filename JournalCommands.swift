@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum JournalSheet: String, Identifiable {
-    case groups, chatGPT, storage, threads, suggestions
+    case groups, chatGPT, storage, threads, suggestions, trash
     var id: String { rawValue }
 }
 

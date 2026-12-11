@@ -171,6 +171,7 @@ private final class SecurityCredentials: ConnectionCredentialStore {
         syncing.unlockForPrivacy()
         precondition(syncing.entries[0].bodyText == "Keep unsaved content after a locked network failure")
         syncing.deleteEntry(note.id)
+        syncing.permanentlyDeleteTrashedEntry(note.id)
         await syncing.sync()
         let deleted = try JSONDecoder().decode(JournalSyncPayload.self,
             from: cipher.open(cloud.blobs[name]!, cloud: true, context: name))

@@ -252,6 +252,7 @@ final class TestJournalKeys: JournalKeyStore {
         stale.entries[stale.entries.firstIndex { $0.id == note.id }!].bodyText = "STALE OFFLINE EDIT"
         stale.save()
         deleting.deleteEntry(note.id)
+        deleting.permanentlyDeleteTrashedEntry(note.id)
         try check(!deleting.entries.contains { $0.id == note.id } && deleting.threads.isEmpty)
         let deletionVault = JournalVault(directory: deletingDir, cipher: cipher)
         let deletedState = try deletionVault.load()

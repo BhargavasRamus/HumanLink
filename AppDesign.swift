@@ -416,10 +416,10 @@ struct DeleteNoteButton: View {
 
     var body: some View {
         Button(role: .destructive, action: action) {
-            Label("Delete Note…", systemImage: "xmark.circle.fill")
+            Label("Move to Trash…", systemImage: "trash")
                 .foregroundStyle(TrailPalette.error)
         }
         .tint(TrailPalette.error)
-        .accessibilityLabel("Delete Note")
+        .accessibilityLabel("Move Note to Trash")
     }
 }

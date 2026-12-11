@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
     @Published var threads: [JournalThread] = []
     @Published var boardPlacements: [UUID: BoardPlacement] = [:]
     @Published var boardAnnotations: [BoardAnnotation] = []
+    @Published private(set) var trash: [JournalTrashedEntry] = []
     @Published var issue: String?
     @Published private(set) var isReady = false
     @Published private(set) var hasPendingSave = false
@@ -28,6 +29,7 @@ import UniformTypeIdentifiers
     private var scheduledSync: Task<Void, Never>?
     private var openID: UUID?
     private var privacyLocked = false
+    private var trashExpiry: Task<Void, Never>?
 
     init(directory: URL? = nil, keys: any JournalKeyStore = JournalKeychain(), cloud: (any JournalCloudTransport)? = nil,
          deferOpening: Bool = false) {
@@ -43,6 +45,10 @@ import UniformTypeIdentifiers
         guard !isReady, !privacyLocked else { return }
         do {
             state = try vault.load()
+            if state.trashedEntries.values.contains(where: { $0.expiresAt <= Date() }) {
+                try state.reconcile()
+                try persist()
+            }
             isReady = true
             issue = nil
             publish()
@@ -69,12 +75,13 @@ import UniformTypeIdentifiers
         generation = UUID()
         scheduledSync?.cancel()
         pendingSave?.cancel()
+        trashExpiry?.cancel()
         privacyLocked = true
         isReady = false
         // Keep unsaved changes in memory if a locked Keychain prevented the final save.
         // The authentication gate remains closed until the owner unlocks the app again.
         if !hasPendingSave { state = JournalVaultState() }
-        entries = []; groups = []; threads = []; boardPlacements = [:]; boardAnnotations = []
+        entries = []; groups = []; threads = []; boardPlacements = [:]; boardAnnotations = []; trash = []
         syncEnabled = false
         openID = nil
         BoardThumbnailCache.shared.clear()
@@ -87,8 +94,18 @@ import UniformTypeIdentifiers
         threads = state.archive.threads
         boardPlacements = state.boardPlacements
         boardAnnotations = state.boardAnnotations
+        trash = state.trashedEntries.values.map(\.summary).sorted {
+            $0.deletedAt != $1.deletedAt ? $0.deletedAt > $1.deletedAt : $0.id.uuidString < $1.id.uuidString
+        }
         syncEnabled = state.syncEnabled && !state.cloudRecoveryNeeded
         lastSync = state.lastSync
+        trashExpiry?.cancel()
+        if isReady, let deadline = trash.map(\.expiresAt).min() {
+            trashExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0.05, deadline.timeIntervalSinceNow))) } catch { return }
+                self?.purgeExpiredTrash()
+            }
+        }
     }
     private func captureEdits() throws {
         state.archive = JournalArchive(entries: entries, groups: groups, threads: threads)
@@ -155,6 +172,14 @@ import UniformTypeIdentifiers
     }
     func isContentLoaded(_ id: UUID) -> Bool { !state.cloudOnly.contains(id) && !state.unloadedEntries.contains(id) }
     private func hydrate(_ state: inout JournalVaultState, name: String) throws {
+        if let id = state.trashedEntries.keys.first(where: { "entry.\($0.uuidString)" == name }) {
+            if state.unloadedEntries.contains(id) {
+                let full = try vault.entry(id, state: state)
+                state.trashedEntries[id]?.entry = full
+                state.unloadedEntries.remove(id)
+            }
+            return
+        }
         guard let index = state.archive.entries.firstIndex(where: { "entry.\($0.id.uuidString)" == name }) else { return }
         let id = state.archive.entries[index].id
         if state.unloadedEntries.contains(id) {
@@ -229,14 +254,94 @@ import UniformTypeIdentifiers
     }
 
     func deleteEntry(_ id: UUID) {
-        guard isReady, entries.contains(where: { $0.id == id }) else { return }
-        state.deletedEntries.insert(id)
-        state.cloudOnly.remove(id)
-        state.lastOpened.removeValue(forKey: id)
-        entries.removeAll { $0.id == id }
-        threads.removeAll { $0.sourceID == id || $0.targetID == id }
-        if openID == id { openID = nil }
-        save()
+        guard isReady, !maintaining, entries.contains(where: { $0.id == id }) else { return }
+        do {
+            try captureEdits()
+            try commit {
+                try hydrate(&$0, name: "entry.\(id.uuidString)")
+                try $0.moveToTrash(id)
+            }
+            if openID == id { openID = nil }
+            save()
+        } catch { issue = "The note could not be moved to Trash. Its contents were kept. \(error.localizedDescription)" }
+    }
+
+    func moveEntryToTrash(_ id: UUID) async {
+        guard isReady, !maintaining else { return }
+        guard isCloudOnly(id) else { deleteEntry(id); return }
+        guard !downloading else { issue = "Wait for the current download, then move this note to Trash."; return }
+        downloading = true
+        let expected = generation
+        defer { downloading = false }
+        do {
+            let service = try transport()
+            try await verify(service, generation: expected)
+            guard let record = try await service.fetch("entry.\(id.uuidString)") else {
+                throw JournalStorageError.problem("This note is unavailable in iCloud. Its index was kept.")
+            }
+            try await verify(service, generation: expected)
+            let remote = try decode(record)
+            try captureEdits()
+            try commit {
+                try $0.merge(remote, forceDownload: true)
+                if $0.archive.entries.contains(where: { $0.id == id }) { try $0.moveToTrash(id) }
+            }
+            if openID == id { openID = nil }
+            save()
+        } catch {
+            if expected == generation { issue = "The note could not be moved to Trash. Its contents were kept. \(error.localizedDescription)" }
+        }
+    }
+
+    @discardableResult func restoreTrashedEntry(_ id: UUID) -> UUID? {
+        guard isReady, !maintaining, !syncing else { return nil }
+        do {
+            try captureEdits()
+            var restored: UUID?
+            try commit {
+                try hydrate(&$0, name: "entry.\(id.uuidString)")
+                restored = try $0.restoreFromTrash(id)
+            }
+            save()
+            return restored
+        } catch {
+            issue = "The note could not be restored. It remains in Trash. \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func permanentlyDeleteTrashedEntry(_ id: UUID) {
+        guard isReady, !maintaining, state.trashedEntries[id] != nil else { return }
+        removeTrash(ids: [id])
+    }
+
+    func emptyTrash(ids: Set<UUID>? = nil) {
+        guard isReady, !maintaining else { return }
+        removeTrash(ids: ids ?? Set(state.trashedEntries.keys))
+    }
+
+    private func removeTrash(ids: Set<UUID>) {
+        do {
+            try captureEdits()
+            try commit {
+                for id in ids { $0.trashedEntries.removeValue(forKey: id) }
+                try $0.reconcile()
+            }
+            save()
+        } catch { issue = "Trash could not be updated. Your notes were kept. \(error.localizedDescription)" }
+    }
+
+    private func purgeExpiredTrash() {
+        guard isReady else { return }
+        guard !maintaining else {
+            trashExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                self?.purgeExpiredTrash()
+            }
+            return
+        }
+        let expired = Set(state.trashedEntries.values.filter { $0.expiresAt <= Date() }.map(\.id))
+        if !expired.isEmpty { removeTrash(ids: expired) }
     }
 
     private func transport() throws -> any JournalCloudTransport {
@@ -597,7 +702,7 @@ struct JournalStorageSettings: View {
                     }
                 }
                 Section("Encrypted recovery backup") {
-                    Text("A recovery backup includes every note, including older cloud-only notes. It is encrypted with a separate random key and can be restored without iCloud Keychain.")
+                    Text("A recovery backup includes every library note, including older cloud-only notes. Trash is excluded. It is encrypted with a separate random key and can be restored without iCloud Keychain.")
                         .font(TrailTypography.footnote)
                     Group {
                         if revealingKey && backupFile != nil {

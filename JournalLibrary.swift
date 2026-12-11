@@ -84,6 +84,7 @@ struct JournalLibrary: View {
     let deleteNote: (UUID) -> Void
     var showSuggestions: () -> Void = {}
     @Binding var shelf: JournalShelf
+    var showTrash: () -> Void = {}
 
     @State private var diskMatches: Set<UUID> = []
     private var shelfEntries: [Entry] { journal.entries.filter { shelf.includes($0) } }
@@ -186,6 +187,15 @@ struct JournalLibrary: View {
                     }
                 }
                 Section {
+                    Button(action: showTrash) {
+                        HStack {
+                            Label("Trash", systemImage: "trash")
+                            Spacer()
+                            Text("\(journal.trash.count)").font(TrailTypography.caption).monospacedDigit()
+                        }.frame(minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Trash, \(journal.trash.count) deleted notes")
+                }
+                Section {
                     ForEach(entries) { entry in
                         NavigationLink(value: entry.id) {
                             JournalLibraryRow(entry: entry, cloudOnly: journal.isCloudOnly(entry.id), theme: theme)
@@ -201,10 +211,10 @@ struct JournalLibrary: View {
                                 .tint(theme.accent).disabled(journal.isCloudOnly(entry.id))
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Delete", systemImage: "xmark.circle.fill", role: .destructive) { deleteNote(entry.id) }
+                            Button("Trash", systemImage: "trash", role: .destructive) { deleteNote(entry.id) }
                                 .tint(TrailPalette.error)
                         }
-                        .accessibilityAction(named: "Delete Note") { deleteNote(entry.id) }
+                        .accessibilityAction(named: "Move Note to Trash") { deleteNote(entry.id) }
                         .accessibilityAction(named: entry.isArchived ? "Restore to Active" : "Archive Note") {
                             journal.setArchived(entry.id, archived: !entry.isArchived)
                         }
