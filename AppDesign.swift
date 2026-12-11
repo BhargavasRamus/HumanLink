@@ -402,15 +402,13 @@ enum TrailMotion {
 // an anchored popover that fits its content and scrolls on a short screen.
 struct TrailEditorPanel<Content: View>: View {
     let theme: TrailTheme
+    var compactPresentation = false
     @ViewBuilder let content: () -> Content
     @State private var contentHeight = TrailLayout.popoverMaximumHeight
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
 
     var body: some View {
         #if os(iOS)
-        if horizontalSizeClass == .compact || UIDevice.current.userInterfaceIdiom == .phone {
+        if compactPresentation || UIDevice.current.userInterfaceIdiom == .phone {
             scrollingContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .presentationCompactAdaptation(.sheet)
@@ -428,6 +426,7 @@ struct TrailEditorPanel<Content: View>: View {
     private var scrollingContent: some View {
         ScrollView {
             content()
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(TrailLayout.popoverPadding)
                 .background {
@@ -447,6 +446,7 @@ struct TrailEditorPanel<Content: View>: View {
         scrollingContent
             .frame(width: TrailLayout.popoverWidth,
                    height: min(max(contentHeight, TrailLayout.popoverMinimumHeight), TrailLayout.popoverMaximumHeight))
+            .fixedSize()
             .background(theme.paper)
     }
 }

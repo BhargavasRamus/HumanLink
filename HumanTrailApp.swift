@@ -676,6 +676,9 @@ final class EditorPageMetrics {
 }
 
 struct EntryView: View {
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var entry: Entry
     @Binding var writing: InkAppearance
@@ -1321,8 +1324,18 @@ struct EntryView: View {
         }
     }
 
+    // Capture the presenting editor's size class. An iPad popover can itself
+    // report compact width even when its journal window is regular width.
+    private var compactPanelPresentation: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact || UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     private var noteDetails: some View {
-        TrailEditorPanel(theme: theme) {
+        TrailEditorPanel(theme: theme, compactPresentation: compactPanelPresentation) {
             VStack(alignment: .leading, spacing: TrailLayout.fieldSpacing) {
                 HStack {
                     Text("Note details").font(TrailTypography.headline)
@@ -1424,7 +1437,7 @@ struct EntryView: View {
     }
 
     private var inkSettings: some View {
-        TrailEditorPanel(theme: theme) {
+        TrailEditorPanel(theme: theme, compactPresentation: compactPanelPresentation) {
             VStack(alignment: .leading, spacing: TrailLayout.sectionSpacing) {
                 HStack {
                     Text("Writing tools").font(TrailTypography.headline)
@@ -1559,8 +1572,14 @@ struct PencilLayer: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         if let canvas = canvas as? JournalPageCanvas { canvas.pageOrigin = sourceRect.minY }
-        canvas.contentSize = CGSize(width: TrailLayout.pageWidth, height: max(sourceRect.maxY, canvas.drawing.bounds.maxY))
-        canvas.setContentOffset(CGPoint(x: 0, y: sourceRect.minY), animated: false)
+        // An empty PKDrawing has CGRect.null bounds (maxY is infinity).
+        // Passing that to UIScrollView creates nonfinite native hit-test geometry.
+        let inkBounds = canvas.drawing.bounds
+        let inkBottom = inkBounds.isNull || !inkBounds.maxY.isFinite ? 0 : max(0, inkBounds.maxY)
+        let contentSize = CGSize(width: TrailLayout.pageWidth, height: max(sourceRect.maxY, inkBottom))
+        if canvas.contentSize != contentSize { canvas.contentSize = contentSize }
+        let pageOffset = CGPoint(x: 0, y: sourceRect.minY)
+        if canvas.contentOffset != pageOffset { canvas.setContentOffset(pageOffset, animated: false) }
         coordinator.configureInput(canvas)
         if coordinator.appliedInk != ink {
             coordinator.appliedInk = ink
@@ -1673,7 +1692,7 @@ struct PencilLayer: UIViewRepresentable {
 }
 
 final class JournalPageCanvas: PKCanvasView {
-    var pageOrigin: CGFloat = 0 { didSet { setNeedsLayout() } }
+    var pageOrigin: CGFloat = 0 { didSet { if pageOrigin != oldValue { setNeedsLayout() } } }
     override func layoutSubviews() {
         super.layoutSubviews()
         if contentOffset.y != pageOrigin { setContentOffset(CGPoint(x: 0, y: pageOrigin), animated: false) }
