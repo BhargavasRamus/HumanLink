@@ -29,21 +29,28 @@ struct HumanTrailApp: App {
 }
 
 struct InkPoint: Codable, Equatable { var x: Double; var y: Double }
+struct InkVerticalClip: Codable, Equatable {
+    var minY: Double
+    var maxY: Double
+}
 struct InkStroke: Codable, Identifiable, Equatable {
     var id = UUID()
     var points: [InkPoint] = []
     var appearance = InkAppearance()
+    var verticalClip: InkVerticalClip?
 
-    init(points: [InkPoint] = [], appearance: InkAppearance = InkAppearance()) {
+    init(points: [InkPoint] = [], appearance: InkAppearance = InkAppearance(), verticalClip: InkVerticalClip? = nil) {
         self.points = points
         self.appearance = appearance
+        self.verticalClip = verticalClip
     }
-    private enum CodingKeys: String, CodingKey { case id, points, appearance }
+    private enum CodingKeys: String, CodingKey { case id, points, appearance, verticalClip }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
         points = try values.decode([InkPoint].self, forKey: .points)
         appearance = try values.decodeIfPresent(InkAppearance.self, forKey: .appearance) ?? InkAppearance()
+        verticalClip = try values.decodeIfPresent(InkVerticalClip.self, forKey: .verticalClip)
     }
 }
 struct Entry: Codable, Identifiable {
@@ -503,6 +510,33 @@ struct JournalView: View {
 // Tool changes and completed ink strokes do not change typed page geometry.
 // Cache that measurement per editor; locking/removing the editor releases it.
 final class EditorPageMetrics {
+    private final class Flow {
+        var page: JournalNotePage?
+        var layout: RuledTextLayout?
+        var slices: [JournalPageSlice] = []
+        func sheets(for page: JournalNotePage) -> [JournalPageSlice] {
+            guard self.page != page else { return slices }
+            if let layout {
+                layout.update(text: page.bodyText, roles: page.bodyParagraphStyles)
+                layout.updateImages(page.images)
+            } else {
+                layout = RuledTextLayout(text: page.bodyText, roles: page.bodyParagraphStyles, images: page.images)
+            }
+            self.page = page
+            slices = JournalPagination.slices(for: page, layout: layout)
+            return slices
+        }
+    }
+    private var flows: [UUID: Flow] = [:]
+    func sheets(for pages: [JournalNotePage]) -> [JournalPageSlice] {
+        let ids = Set(pages.map(\.id))
+        flows = flows.filter { ids.contains($0.key) }
+        return pages.flatMap { page in
+            let flow = flows[page.id] ?? Flow()
+            flows[page.id] = flow
+            return flow.sheets(for: page)
+        }
+    }
     private var text: String?
     private var roles: [JournalParagraphRole] = []
     private var imageBounds: [CGRect] = []
@@ -557,6 +591,7 @@ struct EntryView: View {
     @State private var showingPhotos = false
     @State private var importingImages = false
     @State private var imageDestinationID: UUID?
+    @State private var imageDestinationOffset: CGFloat = 0
     @State private var imageIssue: String?
     @State private var arrangingImages = false
     @State private var selectedImage: UUID?
@@ -569,11 +604,17 @@ struct EntryView: View {
     @State private var paragraphRole: JournalParagraphRole = .body
     @State private var pageMetrics = EditorPageMetrics()
     @State private var selectedPageID: UUID?
+    @State private var selectedSheetIndex = 0
 
     private var currentPageID: UUID {
         selectedPageID.flatMap { entry.page(id: $0)?.id } ?? entry.id
     }
-    private var currentPageNumber: Int { (entry.pageIDs.firstIndex(of: currentPageID) ?? 0) + 1 }
+    private var sheets: [JournalPageSlice] { pageMetrics.sheets(for: entry.pages) }
+    private var activeSheet: JournalPageSlice {
+        let available = sheets.filter { $0.sourcePage.id == currentPageID }
+        return available[max(0, min(selectedSheetIndex, available.count - 1))]
+    }
+    private var currentPageNumber: Int { (sheets.firstIndex { $0.id == activeSheet.id } ?? 0) + 1 }
     private var activePage: JournalNotePage { entry.page(id: currentPageID) ?? entry.firstPage }
     private var pageBinding: Binding<JournalNotePage> {
         let id = currentPageID
@@ -600,36 +641,15 @@ struct EntryView: View {
             editorToolbar
             GeometryReader { proxy in
                 let scale = max(0.001, min(1, proxy.size.width / TrailLayout.pageWidth))
-                let paperHeight = pageMetrics.height(for: activePage)
+                let paperHeight = TrailLayout.fixedSheetHeight
+                let sheet = activeSheet
+                ScrollViewReader { scroll in
                 ScrollView(.vertical) {
                 VStack(spacing: TrailLayout.sectionSpacing) {
-                ZStack {
+                ZStack(alignment: .topLeading) {
                     JournalPaper(theme: theme)
-                    ForEach(pageBinding.images) { $image in
-                        PlacedJournalImage(image: $image, selected: $selectedImage,
-                                           arranging: arrangingImages && inputMode.editsPage, theme: theme, save: save, pageHeight: paperHeight,
-                                           delete: { removeImage(image.id) })
-                            .allowsHitTesting(arrangingImages && inputMode.editsPage)
-                    }
-                    if inputMode == .type && !arrangingImages {
-                        JournalTypingView(text: pageBinding.bodyText, roles: pageBinding.bodyParagraphStyles, role: $paragraphRole,
-                                          images: activePage.images, save: save)
-                            .frame(width: JournalTypography.textWidth, height: paperHeight - JournalTypography.topInset - TrailLayout.textBottom)
-                            .position(x: TrailLayout.textLeading + JournalTypography.textWidth / 2, y: JournalTypography.topInset + (paperHeight - JournalTypography.topInset - TrailLayout.textBottom) / 2)
-                    } else {
-                        JournalTypedContent(text: activePage.bodyText, roles: activePage.bodyParagraphStyles, images: activePage.images, pageHeight: paperHeight,
-                                            raster: pageMetrics.raster)
-                            .equatable()
-                    }
-                    #if os(iOS)
-                    PencilLayer(ink: pageBinding.ink, appearance: writing, showTools: showAppleTools && inputMode.capturesInk && !arrangingImages,
-                                undo: undoInk, erase: eraseInk, save: save, allowsDrawing: inputMode.capturesInk && !arrangingImages, isReadOnly: !inputMode.editsPage)
-                        .allowsHitTesting(!arrangingImages && inputMode.capturesInk)
-                    #else
-                    DesktopLayer(strokes: pageBinding.desktopInk, appearance: writing, undo: undoInk, erase: eraseInk, save: save,
-                                 allowsDrawing: inputMode.capturesInk && !arrangingImages, isReadOnly: !inputMode.editsPage)
-                        .allowsHitTesting(!arrangingImages && inputMode.capturesInk)
-                    #endif
+                    sheetContents(sheet)
+
                 }
                 .frame(width: TrailLayout.pageWidth, height: paperHeight)
                 .coordinateSpace(name: "journal-page")
@@ -651,19 +671,25 @@ struct EntryView: View {
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: TrailLayout.pageWidth * scale, height: paperHeight * scale, alignment: .topLeading)
                 .frame(maxWidth: .infinity)
-                    Button("Add Page", systemImage: "doc.badge.plus", action: addPage)
-                .disabled(entry.pageIDs.count >= JournalNotePage.maximumPages)
-                        .buttonStyle(.bordered).tint(theme.accent)
-                        .font(TrailTypography.action)
-                        .frame(minHeight: TrailLayout.touchTarget)
-                        .help("Continue this note on a new page")
-                        .disabled(entry.pageIDs.count >= JournalNotePage.maximumPages)
+                .id("journal-sheet-top")
+                    HStack {
+                        Button("Previous", systemImage: "chevron.left") { navigateSheet(currentPageNumber - 2) }
+                            .disabled(currentPageNumber == 1)
+                        Button("Next", systemImage: "chevron.right") { navigateSheet(currentPageNumber) }
+                            .disabled(currentPageNumber == sheets.count)
+                        Button("Add Page", systemImage: "doc.badge.plus", action: addPage)
+                            .disabled(entry.pageIDs.count >= JournalNotePage.maximumPages)
+                    }
+                    .buttonStyle(.bordered).tint(theme.accent).font(TrailTypography.action)
+                    .frame(minHeight: TrailLayout.touchTarget)
                 }
                 }
                 .id(currentPageID)
+                .onChange(of: sheet.id) { _, _ in scroll.scrollTo("journal-sheet-top", anchor: .top) }
                 #if os(iOS)
                 .scrollDisabled(inputMode.capturesInk && !arrangingImages)
                 #endif
+                }
             }
             .padding(TrailLayout.pageViewportPadding)
             .overlay(alignment: .bottom) {
@@ -695,6 +721,7 @@ struct EntryView: View {
             arrangingImages = false
             paragraphRole = .body
         }
+        .onChange(of: sheets.map(\.id)) { _, _ in selectedSheetIndex = activeSheet.index }
         .onChange(of: inputMode) { _, mode in
             arrangingImages = false
             selectedImage = nil
@@ -719,6 +746,7 @@ struct EntryView: View {
         .task(id: picker) { @MainActor in
             guard let chosen = picker else { return }
             let destination = imageDestinationID ?? currentPageID
+            let destinationOffset = imageDestinationOffset
             defer { if picker == chosen { picker = nil } }
             do {
                 let data = try await chosen.loadTransferable(type: Data.self)
@@ -728,7 +756,7 @@ struct EntryView: View {
                     imageIssue = "This photo could not be loaded. Try another photo or choose an image file."
                     return
                 }
-                addImage(data, to: destination)
+                addImage(data, to: destination, offset: destinationOffset)
             } catch is CancellationError {
             } catch {
                 guard picker == chosen, !Task.isCancelled else { return }
@@ -740,7 +768,7 @@ struct EntryView: View {
                 for url in try result.get() {
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    addImage(try JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumImageBytes), to: imageDestinationID)
+                    addImage(try JournalSecurityLimits.read(url, maximum: JournalSecurityLimits.maximumImageBytes), to: imageDestinationID, offset: imageDestinationOffset)
                 }
             } catch { imageIssue = "Image import failed. Please try another image." }
         }
@@ -748,13 +776,14 @@ struct EntryView: View {
         .onPasteCommand(of: [.image]) { providers in
             guard inputMode.editsPage else { return }
             let destination = currentPageID
+            let destinationOffset = activeSheet.sourceOffset
             for provider in providers {
                 guard let type = provider.registeredTypeIdentifiers.first(where: {
                     UTType($0)?.conforms(to: .image) == true
                 }) else { continue }
                 provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
                     Task { @MainActor in
-                        if let data { addImage(data, to: destination) }
+                        if let data { addImage(data, to: destination, offset: destinationOffset) }
                         else { imageIssue = "This clipboard image could not be pasted." }
                     }
                 }
@@ -768,17 +797,119 @@ struct EntryView: View {
         .alert("Clear typed text on this page?", isPresented: $confirmClearText) {
             Button("Clear Text", role: .destructive) {
                 guard inputMode.editsPage else { return }
-                pageBinding.wrappedValue.bodyText = ""
-                pageBinding.wrappedValue.bodyParagraphStyles = []
+                clearSheetText()
                 save()
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("All typed text will be removed. Images and ink will stay on the page.") }
+        } message: { Text("Text on the visible sheet will be removed. Later text may move forward. Images and ink stay in place.") }
+    }
+
+    private func visibleImages(on sheet: JournalPageSlice) -> [JournalImage] {
+        activePage.images.filter { image in
+            CGRect(x: image.x, y: image.y, width: image.width, height: image.height).intersects(sheet.sourceRect)
+        }
+    }
+
+    private func placedImage(_ image: JournalImage, on sheet: JournalPageSlice) -> some View {
+        PlacedJournalImage(image: imageBinding(image, offset: sheet.sourceOffset), selected: $selectedImage,
+                           arranging: arrangingImages && inputMode.editsPage, theme: theme, save: save,
+                           pageHeight: TrailLayout.pageContentBottom,
+                           minimumY: sheet.clipRect.minY + TrailLayout.pageEdgeInset,
+                           delete: { removeImage(image.id) })
+            .allowsHitTesting(arrangingImages && inputMode.editsPage)
+    }
+
+    private func updateTypedPage(_ text: String, _ roles: [JournalParagraphRole], sourceID: UUID) {
+        guard var page = entry.page(id: sourceID) else { return }
+        page.bodyText = text; page.bodyParagraphStyles = roles
+        entry.updatePage(page)
+    }
+
+    @ViewBuilder private func sheetText(_ sheet: JournalPageSlice) -> some View {
+        if inputMode == .type && !arrangingImages {
+            JournalTypingView(text: pageBinding.bodyText, roles: pageBinding.bodyParagraphStyles,
+                              role: Binding(get: { paragraphRole }, set: { if currentPageID == sheet.sourcePage.id { paragraphRole = $0 } }),
+                              images: activePage.images, save: save, pageOffset: sheet.sourceOffset,
+                              selectionChanged: { if currentPageID == sheet.sourcePage.id { selectedSheetIndex = $0 } },
+                              onEdit: { updateTypedPage($0, $1, sourceID: sheet.sourcePage.id) })
+                .frame(width: JournalTypography.textWidth, height: TrailLayout.pageContentHeight)
+                .clipped().offset(x: TrailLayout.textLeading, y: TrailLayout.pageContentTop)
+        } else {
+            JournalTypedContent(text: activePage.bodyText, roles: activePage.bodyParagraphStyles, images: activePage.images,
+                                pageHeight: TrailLayout.fixedSheetHeight, pageOffset: sheet.sourceOffset, raster: pageMetrics.raster)
+                .equatable()
+        }
+    }
+
+    @ViewBuilder private func sheetInk(_ sheet: JournalPageSlice) -> some View {
+        #if os(iOS)
+        PencilLayer(ink: pageBinding.ink, appearance: writing, showTools: showAppleTools && inputMode.capturesInk && !arrangingImages,
+                    undo: undoInk, erase: eraseInk, save: save, allowsDrawing: inputMode.capturesInk && !arrangingImages,
+                    isReadOnly: !inputMode.editsPage, sourceRect: sheet.sourceRect)
+            .frame(width: TrailLayout.pageWidth, height: sheet.clipRect.height)
+            .offset(y: sheet.clipRect.minY)
+            .allowsHitTesting(!arrangingImages && inputMode.capturesInk)
+        #else
+        JournalPencilDrawing(ink: activePage.ink, sourceRect: sheet.sourceRect)
+            .offset(y: sheet.clipRect.minY).allowsHitTesting(false)
+        DesktopLayer(strokes: pageBinding.desktopInk, appearance: writing, undo: undoInk, erase: eraseInk, save: save,
+                     allowsDrawing: inputMode.capturesInk && !arrangingImages, isReadOnly: !inputMode.editsPage,
+                     pageOffset: sheet.sourceOffset, sourceRect: sheet.sourceRect)
+            .allowsHitTesting(!arrangingImages && inputMode.capturesInk)
+        #endif
+    }
+
+    private func sheetContents(_ sheet: JournalPageSlice) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(visibleImages(on: sheet)) { image in placedImage(image, on: sheet) }
+            sheetText(sheet)
+            sheetInk(sheet)
+        }
+        .frame(width: TrailLayout.pageWidth, height: TrailLayout.fixedSheetHeight, alignment: .topLeading)
+        .mask(alignment: .topLeading) {
+            Rectangle().frame(width: sheet.clipRect.width, height: sheet.clipRect.height).offset(y: sheet.clipRect.minY)
+        }
+    }
+
+    private func navigateSheet(_ index: Int) {
+        guard sheets.indices.contains(index) else { return }
+        let sheet = sheets[index]
+        selectedPageID = sheet.sourcePage.id
+        selectedSheetIndex = sheet.index
+        selectedImage = nil
+        arrangingImages = false
+        TrailFeedback.changedSelection()
+    }
+
+    private func imageBinding(_ fallback: JournalImage, offset: CGFloat) -> Binding<JournalImage> {
+        let sourceID = currentPageID
+        let id = fallback.id
+        return Binding(get: {
+            var image = entry.page(id: sourceID)?.images.first { $0.id == id } ?? fallback
+            image.y -= offset
+            return image
+        }, set: { image in
+            guard var page = entry.page(id: sourceID), let index = page.images.firstIndex(where: { $0.id == id }) else { return }
+            var image = image; image.y += offset
+            page.images[index] = image
+            entry.updatePage(page)
+        })
+    }
+
+    private func clearSheetText() {
+        var page = activePage
+        let layout = RuledTextLayout(text: page.bodyText, roles: page.bodyParagraphStyles, images: page.images)
+        let range = activeSheet.textRange(using: layout)
+        layout.storage.replaceCharacters(in: range, with: "")
+        page.bodyText = layout.storage.string
+        page.bodyParagraphStyles = JournalTypography.roles(in: layout.storage, fallback: .body)
+        entry.updatePage(page)
     }
 
     private func addPage() {
         guard let id = entry.addPage() else { return }
         selectedPageID = id
+        selectedSheetIndex = 0
         inputMode = .write
         save()
         TrailFeedback.completedAction()
@@ -787,31 +918,31 @@ struct EntryView: View {
     private func pageMenu(compact: Bool) -> some View {
         Menu {
             Button("Add Page", systemImage: "doc.badge.plus", action: addPage)
-            Button("Previous Page", systemImage: "chevron.left") {
-                selectedPageID = entry.pageIDs[currentPageNumber - 2]
-            }.disabled(currentPageNumber == 1)
-            Button("Next Page", systemImage: "chevron.right") {
-                selectedPageID = entry.pageIDs[currentPageNumber]
-            }.disabled(currentPageNumber == entry.pageIDs.count)
+            Button("Previous Page", systemImage: "chevron.left") { navigateSheet(currentPageNumber - 2) }
+                .disabled(currentPageNumber == 1)
+            Button("Next Page", systemImage: "chevron.right") { navigateSheet(currentPageNumber) }
+                .disabled(currentPageNumber == sheets.count)
             Divider()
-            Picker("Go to Page", selection: Binding(get: { currentPageID }, set: { selectedPageID = $0 })) {
-                ForEach(Array(entry.pageIDs.enumerated()), id: \.element) { index, id in
-                    Text("Page \(index + 1)").tag(id)
+            Picker("Go to Page", selection: Binding(get: { activeSheet.id }, set: { id in
+                if let index = sheets.firstIndex(where: { $0.id == id }) { navigateSheet(index) }
+            })) {
+                ForEach(Array(sheets.enumerated()), id: \.element.id) { index, sheet in
+                    Text("Page \(index + 1)").tag(sheet.id)
                 }
             }
         } label: {
             if compact {
                 VStack(spacing: 0) {
                     Image(systemName: "doc.on.doc")
-                    Text("\(currentPageNumber)/\(entry.pageIDs.count)").font(TrailTypography.caption)
+                    Text("\(currentPageNumber)/\(sheets.count)").font(TrailTypography.caption)
                 }.frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
             } else {
-                toolbarLabel("Page \(currentPageNumber) of \(entry.pageIDs.count)", icon: "doc.on.doc", compact: false)
+                toolbarLabel("Page \(currentPageNumber) of \(sheets.count)", icon: "doc.on.doc", compact: false)
             }
         }
-        .help("Page \(currentPageNumber) of \(entry.pageIDs.count) · Add or switch pages")
+        .help("Page \(currentPageNumber) of \(sheets.count) · Add or switch pages")
         .accessibilityLabel("Pages")
-        .accessibilityValue("Page \(currentPageNumber) of \(entry.pageIDs.count)")
+        .accessibilityValue("Page \(currentPageNumber) of \(sheets.count)")
     }
 
     private var editorToolbar: some View {
@@ -957,8 +1088,8 @@ struct EntryView: View {
     }
 
     @ViewBuilder private var imageMenuActions: some View {
-        Button("Choose Image Files", systemImage: "folder") { imageDestinationID = currentPageID; importingImages = true }
-        Button("Choose from Photos", systemImage: "photo") { imageDestinationID = currentPageID; showingPhotos = true }
+        Button("Choose Image Files", systemImage: "folder") { imageDestinationID = currentPageID; imageDestinationOffset = activeSheet.sourceOffset; importingImages = true }
+        Button("Choose from Photos", systemImage: "photo") { imageDestinationID = currentPageID; imageDestinationOffset = activeSheet.sourceOffset; showingPhotos = true }
         Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
         Divider()
         Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
@@ -1131,7 +1262,7 @@ struct EntryView: View {
         .trailPrivacyShield(theme: theme)
     }
 
-    private func addImage(_ data: Data, to pageID: UUID? = nil) {
+    private func addImage(_ data: Data, to pageID: UUID? = nil, offset destinationOffset: CGFloat? = nil) {
         guard inputMode.editsPage else { return }
         let destination = pageID ?? currentPageID
         guard var updatedPage = entry.page(id: destination) else { return }
@@ -1144,7 +1275,11 @@ struct EntryView: View {
         guard journalPlatformImage(data) != nil else {
             imageIssue = "This image could not be opened."; return
         }
-        let image = JournalImage(data: data)
+        var image = JournalImage(data: data)
+        let offset = destinationOffset ?? (destination == currentPageID ? activeSheet.sourceOffset : 0)
+        image.move(to: CGPoint(x: image.x, y: image.y + offset),
+                   pageHeight: offset + TrailLayout.pageContentBottom,
+                   minimumY: offset + TrailLayout.pageContentTop + TrailLayout.pageEdgeInset)
         updatedPage.images.append(image)
         var updated = entry; updated.updatePage(updatedPage)
         do { try JournalSecurityLimits.validate(updated) }
@@ -1183,9 +1318,10 @@ struct PencilLayer: UIViewRepresentable {
     let save: () -> Void
     var allowsDrawing = true
     var isReadOnly = false
+    var sourceRect = CGRect(x: 0, y: 0, width: TrailLayout.pageWidth, height: TrailLayout.minimumPageHeight)
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> PKCanvasView {
-        let canvas = PKCanvasView()
+        let canvas = JournalPageCanvas()
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isScrollEnabled = false
@@ -1193,6 +1329,7 @@ struct PencilLayer: UIViewRepresentable {
         canvas.drawingPolicy = .anyInput
         canvas.tool = appearance.pencilTool
         canvas.drawing = (try? PKDrawing(data: ink)) ?? PKDrawing()
+        canvas.pageOrigin = sourceRect.minY
         context.coordinator.appliedInk = ink
         canvas.delegate = context.coordinator
         context.coordinator.toolPicker.addObserver(canvas)
@@ -1202,6 +1339,9 @@ struct PencilLayer: UIViewRepresentable {
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        if let canvas = canvas as? JournalPageCanvas { canvas.pageOrigin = sourceRect.minY }
+        canvas.contentSize = CGSize(width: TrailLayout.pageWidth, height: max(sourceRect.maxY, canvas.drawing.bounds.maxY))
+        canvas.setContentOffset(CGPoint(x: 0, y: sourceRect.minY), animated: false)
         canvas.isUserInteractionEnabled = allowsDrawing
         if !allowsDrawing, canvas.isFirstResponder { canvas.resignFirstResponder() }
         if coordinator.appliedAppearance != appearance {
@@ -1234,7 +1374,10 @@ struct PencilLayer: UIViewRepresentable {
             coordinator.lastErase = erase
             DispatchQueue.main.async {
                 guard !coordinator.parent.isReadOnly else { return }
-                canvas.drawing = PKDrawing()
+                let cleared = JournalInkPageClear.pencil(canvas.drawing, in: coordinator.parent.sourceRect)
+                let before = canvas.drawing
+                canvas.undoManager?.registerUndo(withTarget: canvas) { $0.drawing = before }
+                canvas.drawing = cleared
             }
         }
     }
@@ -1267,6 +1410,14 @@ struct PencilLayer: UIViewRepresentable {
         }
     }
 }
+
+final class JournalPageCanvas: PKCanvasView {
+    var pageOrigin: CGFloat = 0 { didSet { setNeedsLayout() } }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if contentOffset.y != pageOrigin { setContentOffset(CGPoint(x: 0, y: pageOrigin), animated: false) }
+    }
+}
 #else
 struct DesktopLayer: View {
     @Binding var strokes: [InkStroke]
@@ -1276,6 +1427,8 @@ struct DesktopLayer: View {
     let save: () -> Void
     var allowsDrawing = true
     var isReadOnly = false
+    var pageOffset: CGFloat = 0
+    var sourceRect = CGRect(x: 0, y: 0, width: TrailLayout.pageWidth, height: TrailLayout.minimumPageHeight)
     @State private var current = InkStroke()
     @State private var gestureStart: [InkStroke]?
     @State private var lastPoint: InkPoint?
@@ -1283,11 +1436,12 @@ struct DesktopLayer: View {
     @State private var history = JournalInkHistory()
     var body: some View {
         JournalStrokeDrawing(strokes: strokes + [current])
+        .offset(y: -pageOffset)
         .overlay {
             if current.appearance.style == .eraser, let lastPoint {
                 Circle().strokeBorder(TrailPalette.secondaryText, lineWidth: TrailLayout.controlBorderWidth)
                     .frame(width: current.appearance.width, height: current.appearance.width)
-                    .position(x: lastPoint.x, y: lastPoint.y)
+                    .position(x: lastPoint.x, y: lastPoint.y - pageOffset)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -1295,15 +1449,20 @@ struct DesktopLayer: View {
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged {
                 guard allowsDrawing else { return }
+                guard sourceRect.contains(CGPoint(x: $0.location.x, y: $0.location.y + pageOffset)) else {
+                    if current.appearance.style == .eraser { lastPoint = nil }
+                    else { finishGesture() }
+                    return
+                }
                 if gestureStart == nil { gestureStart = strokes; current = InkStroke(appearance: appearance) }
                 if let gestureExpectedIDs, gestureExpectedIDs != strokes.map(\.id) {
                     gestureStart = strokes
                     if current.appearance.style == .eraser { lastPoint = nil }
                 }
-                let point = InkPoint(x: $0.location.x, y: $0.location.y)
+                let point = InkPoint(x: $0.location.x, y: $0.location.y + pageOffset)
                 if current.appearance.style == .eraser {
                     let remaining = JournalStrokeEraser.removing(from: strokes, start: lastPoint ?? point, end: point,
-                                                                 width: current.appearance.width)
+                                                                 width: current.appearance.width, within: sourceRect)
                     if remaining.map(\.id) != strokes.map(\.id) { strokes = remaining; save() }
                 } else { current.points.append(point) }
                 lastPoint = point
@@ -1322,8 +1481,9 @@ struct DesktopLayer: View {
         .onChange(of: erase) { _, _ in
             guard !isReadOnly else { return }
             finishGesture()
-            history.record(before: strokes, after: [])
-            strokes = []; save()
+            let remaining = JournalInkPageClear.desktop(strokes, in: sourceRect)
+            history.record(before: strokes, after: remaining)
+            strokes = remaining; save()
         }
     }
 

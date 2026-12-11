@@ -1,14 +1,15 @@
 import SwiftUI
 import ImageIO
+import PencilKit
 #if os(iOS)
 import UIKit
-import PencilKit
 #else
 import AppKit
 #endif
 
-// Each sheet owns its text, photos and drawing in the same journal coordinates.
-struct JournalNotePage: Codable, Identifiable {
+// Each explicit page break owns a source flow in journal coordinates. Automatic
+// fixed sheets below present that flow without rewriting its text or media.
+struct JournalNotePage: Codable, Identifiable, Equatable {
     static let maximumPages = 128
     var id = UUID()
     var ink = Data()
@@ -22,19 +23,85 @@ struct JournalNotePage: Codable, Identifiable {
     }
     var inkPageHeight: CGFloat {
         var inkBottom: CGFloat = desktopInk.map { stroke in
-            CGFloat((stroke.points.map(\.y).max() ?? 0) + stroke.appearance.width / 2)
+            CGFloat(min((stroke.points.map(\.y).max() ?? 0) + stroke.appearance.width / 2, stroke.verticalClip?.maxY ?? .greatestFiniteMagnitude))
         }.max() ?? 0
-        #if os(iOS)
         if !ink.isEmpty, let drawing = try? PKDrawing(data: ink), !drawing.bounds.isEmpty {
             inkBottom = max(inkBottom, drawing.bounds.maxY)
         }
-        #endif
         return ceil((inkBottom + TrailLayout.textBottom) / TrailLayout.lineHeight) * TrailLayout.lineHeight
     }
     var isBlank: Bool { bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ink.isEmpty && desktopInk.isEmpty && images.isEmpty }
 }
 
-struct JournalImage: Codable, Identifiable {
+// Automatic sheets are views onto a stored flow, not destructive text/media
+// migrations. Existing manual breaks remain separate flows. A whole-row stride
+// preserves the relative positions of photos, handwriting and typed baselines.
+struct JournalPageSlice: Identifiable {
+    struct ID: Hashable {
+        let sourcePageID: UUID
+        let index: Int
+    }
+
+    let sourcePage: JournalNotePage
+    let index: Int
+    var id: ID { ID(sourcePageID: sourcePage.id, index: index) }
+    var sourceOffset: CGFloat { CGFloat(index) * TrailLayout.pageContentHeight }
+    var clipRect: CGRect {
+        let top: CGFloat = index == 0 ? 0 : TrailLayout.pageContentTop
+        return CGRect(x: 0, y: top, width: TrailLayout.pageWidth, height: TrailLayout.pageContentBottom - top)
+    }
+    var sourceRect: CGRect { clipRect.offsetBy(dx: 0, dy: sourceOffset) }
+
+    func glyphRange(using layout: RuledTextLayout) -> NSRange {
+        layout.manager.ensureLayout(for: layout.container)
+        let bounds = CGRect(x: 0, y: sourceOffset, width: JournalTypography.textWidth, height: TrailLayout.pageContentHeight)
+        let candidates = layout.manager.glyphRange(forBoundingRect: bounds, in: layout.container)
+        var result: NSRange?
+        layout.manager.enumerateLineFragments(forGlyphRange: candidates) { rect, _, _, range, _ in
+            // Bounding-rect queries can include the adjacent touching fragment.
+            guard rect.minY >= bounds.minY - 0.001, rect.minY < bounds.maxY - 0.001 else { return }
+            result = result.map { NSUnionRange($0, range) } ?? range
+        }
+        return result ?? NSRange(location: min(candidates.location, layout.manager.numberOfGlyphs), length: 0)
+    }
+
+    func textRange(using layout: RuledTextLayout) -> NSRange {
+        layout.manager.characterRange(forGlyphRange: glyphRange(using: layout), actualGlyphRange: nil)
+    }
+}
+
+enum JournalPagination {
+    static func slices(for pages: [JournalNotePage]) -> [JournalPageSlice] {
+        pages.flatMap { slices(for: $0) }
+    }
+
+    static func slices(for page: JournalNotePage, layout suppliedLayout: RuledTextLayout? = nil) -> [JournalPageSlice] {
+        let layout = suppliedLayout ?? RuledTextLayout(text: page.bodyText, roles: page.bodyParagraphStyles, images: page.images)
+        layout.manager.ensureLayout(for: layout.container)
+        var textHeight = layout.manager.usedRect(for: layout.container).maxY
+        // A final newline creates a real empty insertion row. Include it so the
+        // caret can enter the next sheet before the first character is typed.
+        if (page.bodyText.isEmpty || page.bodyText.hasSuffix("\n")), layout.manager.extraLineFragmentTextContainer != nil {
+            textHeight = max(textHeight, layout.manager.extraLineFragmentRect.minY + TrailLayout.lineHeight)
+        }
+        var bottom = TrailLayout.pageContentTop + textHeight
+        for image in page.images { bottom = max(bottom, image.y + image.height) }
+        for stroke in page.desktopInk {
+            if let y = stroke.points.map(\.y).max() { bottom = max(bottom, CGFloat(min(y + stroke.appearance.width / 2, stroke.verticalClip?.maxY ?? .greatestFiniteMagnitude))) }
+        }
+        if !page.ink.isEmpty, let drawing = try? PKDrawing(data: page.ink), !drawing.bounds.isEmpty {
+            bottom = max(bottom, drawing.bounds.maxY)
+        }
+        // Loaded/saved pages are validated against this existing coordinate
+        // limit. Keep malformed coordinates from allocating an enormous array;
+        // export still validates the source before drawing any sheets.
+        let safeBottom = bottom.isFinite ? min(bottom, JournalSecurityLimits.maximumPageHeight) : TrailLayout.pageContentBottom
+        let count = max(1, Int(ceil((safeBottom - TrailLayout.pageContentTop) / TrailLayout.pageContentHeight)))
+        return (0..<count).map { JournalPageSlice(sourcePage: page, index: $0) }
+    }
+}
+
+struct JournalImage: Codable, Identifiable, Equatable {
     var id = UUID()
     var data: Data
     var x: CGFloat
@@ -53,9 +120,10 @@ struct JournalImage: Codable, Identifiable {
         y = (TrailLayout.minimumPageHeight - height) / 2
     }
 
-    mutating func move(to origin: CGPoint, pageHeight: CGFloat = TrailLayout.minimumPageHeight) {
+    mutating func move(to origin: CGPoint, pageHeight: CGFloat = TrailLayout.minimumPageHeight,
+                       minimumY: CGFloat = TrailLayout.pageEdgeInset) {
         x = min(max(TrailLayout.pageEdgeInset, origin.x), TrailLayout.pageWidth - TrailLayout.pageEdgeInset - width)
-        y = min(max(TrailLayout.pageEdgeInset, origin.y), pageHeight - TrailLayout.pageEdgeInset - height)
+        y = min(max(minimumY, origin.y), max(minimumY, pageHeight - TrailLayout.pageEdgeInset - height))
     }
 
     mutating func resize(to requestedWidth: CGFloat, pageHeight: CGFloat = TrailLayout.minimumPageHeight) {
@@ -144,6 +212,47 @@ struct JournalImageContent: View {
     }
 }
 
+final class JournalPencilRaster {
+    private var ink: Data?
+    private var rect: CGRect?
+    private var rendered: Image?
+
+    func image(ink: Data, sourceRect: CGRect) -> Image? {
+        if self.ink != ink || rect != sourceRect {
+            self.ink = ink
+            rect = sourceRect
+            rendered = nil
+            if !ink.isEmpty, sourceRect.width > 0, sourceRect.height > 0,
+               let drawing = try? PKDrawing(data: ink), !drawing.bounds.isEmpty,
+               drawing.bounds.intersects(sourceRect) {
+                let native = drawing.image(from: sourceRect, scale: 2)
+                #if os(iOS)
+                rendered = Image(uiImage: native)
+                #else
+                rendered = Image(nsImage: native)
+                #endif
+            }
+        }
+        return rendered
+    }
+}
+
+// PencilKit drawings saved on iPhone/iPad remain visible on Mac too. Render
+// only the current source window, preserving all native strokes and masks.
+struct JournalPencilDrawing: View {
+    let ink: Data
+    let sourceRect: CGRect
+    @State private var raster = JournalPencilRaster()
+
+    var body: some View {
+        raster.image(ink: ink, sourceRect: sourceRect)?
+            .resizable()
+            .frame(width: sourceRect.width, height: sourceRect.height)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PlacedJournalImage: View {
     @Binding var image: JournalImage
     @Binding var selected: UUID?
@@ -151,6 +260,7 @@ struct PlacedJournalImage: View {
     let theme: TrailTheme
     let save: () -> Void
     var pageHeight: CGFloat = TrailLayout.minimumPageHeight
+    var minimumY: CGFloat = TrailLayout.pageEdgeInset
     var delete: () -> Void = {}
     @State private var dragOrigin: CGPoint?
     @State private var resizeWidth: CGFloat?
@@ -169,7 +279,7 @@ struct PlacedJournalImage: View {
                     if dragOrigin == nil { dragOrigin = CGPoint(x: image.x, y: image.y) }
                     if let dragOrigin {
                         image.move(to: CGPoint(x: dragOrigin.x + value.translation.width,
-                                               y: dragOrigin.y + value.translation.height), pageHeight: pageHeight)
+                                               y: dragOrigin.y + value.translation.height), pageHeight: pageHeight, minimumY: minimumY)
                     }
                 }
                 .onEnded { _ in
@@ -238,6 +348,9 @@ struct JournalStrokeDrawing: View {
                     for p in stroke.points.dropFirst() { path.addLine(to: CGPoint(x: p.x, y: p.y)) }
                 }
                 var strokeContext = context
+                if let clip = stroke.verticalClip {
+                    strokeContext.clip(to: Path(CGRect(x: -100_000, y: clip.minY, width: 200_000, height: max(0, clip.maxY - clip.minY))))
+                }
                 strokeContext.opacity = stroke.appearance.style.opacity
                 strokeContext.stroke(path, with: .color(stroke.appearance.color.color),
                                      style: StrokeStyle(lineWidth: stroke.appearance.width,

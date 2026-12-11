@@ -245,27 +245,34 @@ enum JournalTypography {
         let proposed = measuredPageHeight(for: text, roles: roles, images: images)
         return min(JournalSecurityLimits.maximumPageHeight, proposed.isFinite ? proposed : TrailLayout.minimumPageHeight)
     }
-    static func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat) -> Image? {
+    static func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat, pageOffset: CGFloat = 0) -> Image? {
         guard !text.isEmpty else { return nil }
+        let layout = RuledTextLayout(text: text, roles: roles, images: images)
+        return image(layout: layout, height: height, pageOffset: pageOffset)
+    }
+    static func image(layout: RuledTextLayout, height: CGFloat, pageOffset: CGFloat = 0) -> Image? {
+        guard layout.storage.length > 0 else { return nil }
         let boundedHeight = min(JournalSecurityLimits.maximumPageHeight, max(1, height.isFinite ? height : 1))
         let size = CGSize(width: textWidth, height: boundedHeight)
         let rasterScale = min(2, sqrt(JournalSecurityLimits.maximumRasterPixels / (size.width * size.height)))
-        let layout = RuledTextLayout(text: text, roles: roles, images: images, height: boundedHeight)
-        let range = layout.manager.glyphRange(for: layout.container)
+        let offset = max(0, pageOffset.isFinite ? pageOffset : 0)
+        let visible = CGRect(x: 0, y: offset, width: textWidth, height: boundedHeight)
+        let range = layout.manager.glyphRange(forBoundingRect: visible, in: layout.container)
+        let origin = CGPoint(x: 0, y: -offset)
         #if os(iOS)
         let format = UIGraphicsImageRendererFormat()
         format.scale = rasterScale
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            layout.manager.drawBackground(forGlyphRange: range, at: .zero)
-            layout.manager.drawGlyphs(forGlyphRange: range, at: .zero)
+            layout.manager.drawBackground(forGlyphRange: range, at: origin)
+            layout.manager.drawGlyphs(forGlyphRange: range, at: origin)
         }
         return Image(uiImage: image)
         #else
         let scaled = CGSize(width: size.width * rasterScale, height: size.height * rasterScale)
         let image = NSImage(size: scaled, flipped: true) { _ in
             NSGraphicsContext.current?.cgContext.scaleBy(x: rasterScale, y: rasterScale)
-            layout.manager.drawBackground(forGlyphRange: range, at: .zero)
-            layout.manager.drawGlyphs(forGlyphRange: range, at: .zero)
+            layout.manager.drawBackground(forGlyphRange: range, at: origin)
+            layout.manager.drawGlyphs(forGlyphRange: range, at: origin)
             return true
         }
         return Image(nsImage: image)
@@ -279,13 +286,21 @@ final class JournalTextRaster {
     private var roles: [JournalParagraphRole] = []
     private var bounds: [CGRect] = []
     private var height: CGFloat = 0
+    private var pageOffset: CGFloat = 0
+    private var layout: RuledTextLayout?
     private var rendered: Image?
 
-    func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat) -> Image? {
+    func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat, pageOffset: CGFloat = 0) -> Image? {
         let bounds = images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        if self.text != text || self.roles != roles || self.bounds != bounds || self.height != height {
-            self.text = text; self.roles = roles; self.bounds = bounds; self.height = height
-            rendered = JournalTypography.image(text: text, roles: roles, images: images, height: height)
+        let sourceChanged = self.text != text || self.roles != roles || self.bounds != bounds
+        if sourceChanged {
+            // Keep a layout immutable while a lazy Mac image may still reference it.
+            // Moving between sheet windows reuses it; editing creates a new snapshot.
+            layout = text.isEmpty ? nil : RuledTextLayout(text: text, roles: roles, images: images)
+        }
+        if sourceChanged || self.height != height || self.pageOffset != pageOffset {
+            self.text = text; self.roles = roles; self.bounds = bounds; self.height = height; self.pageOffset = pageOffset
+            rendered = layout.flatMap { JournalTypography.image(layout: $0, height: height, pageOffset: pageOffset) }
         }
         return rendered
     }
@@ -296,18 +311,19 @@ struct JournalTypedContent: View, Equatable {
     var roles: [JournalParagraphRole] = []
     var images: [JournalImage] = []
     let pageHeight: CGFloat
+    var pageOffset: CGFloat = 0
     var raster: JournalTextRaster? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight && lhs.raster === rhs.raster &&
+        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight && lhs.pageOffset == rhs.pageOffset && lhs.raster === rhs.raster &&
         lhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) } ==
         rhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
     }
 
     private var renderedImage: Image? {
         let height = pageHeight - JournalTypography.topInset - TrailLayout.textBottom
-        if let raster { return raster.image(text: text, roles: roles, images: images, height: height) }
-        return JournalTypography.image(text: text, roles: roles, images: images, height: height)
+        if let raster { return raster.image(text: text, roles: roles, images: images, height: height, pageOffset: pageOffset) }
+        return JournalTypography.image(text: text, roles: roles, images: images, height: height, pageOffset: pageOffset)
     }
 
     var body: some View {
@@ -329,15 +345,22 @@ struct JournalTypingView: UIViewRepresentable {
     @Binding var role: JournalParagraphRole
     var images: [JournalImage] = []
     let save: () -> Void
+    var pageOffset: CGFloat = 0
+    var pageHeight: CGFloat = TrailLayout.minimumPageHeight
+    var selectionChanged: (Int) -> Void = { _ in }
+    var onEdit: ((String, [JournalParagraphRole]) -> Void)? = nil
     func makeCoordinator() -> JournalTextCoordinator { JournalTextCoordinator(self) }
     func makeUIView(context: Context) -> UITextView {
         let layout = RuledTextLayout(text: text, roles: roles, images: images)
         context.coordinator.layout = layout
-        let view = UITextView(frame: .zero, textContainer: layout.container)
+        let view = JournalPaperTextView(frame: .zero, textContainer: layout.container)
         view.backgroundColor = .clear
         view.isScrollEnabled = false
         view.textContainerInset = .zero
         view.textContainer.widthTracksTextView = false
+        view.textContainer.heightTracksTextView = false
+        view.contentInsetAdjustmentBehavior = .never
+        view.showPage(at: pageOffset)
         view.typingAttributes = JournalTypography.attributes(for: role)
         view.accessibilityLabel = "Journal text"
         view.delegate = context.coordinator
@@ -350,11 +373,36 @@ struct JournalTypingView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         // The paper is scaled by SwiftUI. UIKit must keep its logical 520 pt
         // text width rather than expanding to the text view's intrinsic size.
-        CGSize(width: JournalTypography.textWidth, height: proposal.height ?? TrailLayout.minimumPageHeight)
+        CGSize(width: JournalTypography.textWidth, height: proposal.height ?? pageHeight)
     }
     func updateUIView(_ view: UITextView, context: Context) { context.coordinator.update(self, view: view) }
     static func dismantleUIView(_ view: UITextView, coordinator: JournalTextCoordinator) {
         view.resignFirstResponder()
+    }
+}
+
+final class JournalPaperTextView: UITextView {
+    private var fixedPageOffset: CGFloat?
+    func showPage(at offset: CGFloat) {
+        fixedPageOffset = max(0, offset.isFinite ? offset : 0)
+        setContentOffset(CGPoint(x: 0, y: fixedPageOffset!), animated: false)
+    }
+    override var contentOffset: CGPoint {
+        get { super.contentOffset }
+        set { super.contentOffset = fixedPageOffset.map { CGPoint(x: 0, y: $0) } ?? newValue }
+    }
+    override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        super.setContentOffset(fixedPageOffset.map { CGPoint(x: 0, y: $0) } ?? contentOffset,
+                               animated: fixedPageOffset == nil && animated)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let fixedPageOffset, abs(super.contentOffset.y - fixedPageOffset) > 0.01 || super.contentOffset.x != 0 {
+            super.setContentOffset(CGPoint(x: 0, y: fixedPageOffset), animated: false)
+        }
+    }
+    override func scrollRangeToVisible(_ range: NSRange) {
+        if fixedPageOffset == nil { super.scrollRangeToVisible(range) }
     }
 }
 #else
@@ -364,6 +412,10 @@ struct JournalTypingView: NSViewRepresentable {
     @Binding var role: JournalParagraphRole
     var images: [JournalImage] = []
     let save: () -> Void
+    var pageOffset: CGFloat = 0
+    var pageHeight: CGFloat = TrailLayout.minimumPageHeight
+    var selectionChanged: (Int) -> Void = { _ in }
+    var onEdit: ((String, [JournalParagraphRole]) -> Void)? = nil
     func makeCoordinator() -> JournalTextCoordinator { JournalTextCoordinator(self) }
     func makeNSView(context: Context) -> NSTextView {
         let layout = RuledTextLayout(text: text, roles: roles, images: images)
@@ -372,12 +424,17 @@ struct JournalTypingView: NSViewRepresentable {
         view.placeCaret = { [weak coordinator = context.coordinator] view, point in coordinator?.placeCaret(on: view, at: point) }
         view.drawsBackground = false
         view.isRichText = true
+        view.allowsUndo = true
         view.importsGraphics = false
         view.usesFontPanel = false
         view.textContainerInset = .zero
-        view.textContainer?.widthTracksTextView = true
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.heightTracksTextView = false
         view.isHorizontallyResizable = false
         view.isVerticallyResizable = false
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        view.showPage(at: pageOffset)
         view.typingAttributes = JournalTypography.attributes(for: role)
         view.setAccessibilityLabel("Journal text")
         view.delegate = context.coordinator
@@ -391,6 +448,22 @@ struct JournalTypingView: NSViewRepresentable {
 
 final class JournalPaperTextView: NSTextView {
     var placeCaret: ((NSTextView, CGPoint) -> Void)?
+    private var fixedPageOffset: CGFloat?
+    func showPage(at offset: CGFloat) {
+        fixedPageOffset = max(0, offset.isFinite ? offset : 0)
+        super.setBoundsOrigin(NSPoint(x: 0, y: fixedPageOffset!))
+        needsDisplay = true
+    }
+    override func setBoundsOrigin(_ newOrigin: NSPoint) {
+        super.setBoundsOrigin(fixedPageOffset.map { NSPoint(x: 0, y: $0) } ?? newOrigin)
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if let fixedPageOffset { super.setBoundsOrigin(NSPoint(x: 0, y: fixedPageOffset)) }
+    }
+    override func scrollRangeToVisible(_ range: NSRange) {
+        if fixedPageOffset == nil { super.scrollRangeToVisible(range) }
+    }
     override func mouseDown(with event: NSEvent) {
         placeCaret?(self, convert(event.locationInWindow, from: nil))
         super.mouseDown(with: event)
@@ -406,6 +479,9 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
     private var appliedText: String
     private var appliedRoles: [JournalParagraphRole]
     private var pendingEditRange: NSRange?
+    private var displayedPageOffset: CGFloat?
+    private var expectedProgrammaticSelection: NSRange?
+    private var reportedPage: Int?
     init(_ parent: JournalTypingView) {
         self.parent = parent; lastRole = parent.role
         appliedText = parent.text; appliedRoles = parent.roles
@@ -437,9 +513,12 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
         self.parent = parent
         guard let storage = layout?.storage else { return }
         if isComposing(view) {
-            guard appliedText != parent.text || appliedRoles != parent.roles else { return }
+            let navigated = displayedPageOffset.map { $0 != parent.pageOffset } ?? false
+            guard appliedText != parent.text || appliedRoles != parent.roles || navigated else { return }
             // A real model replacement ends composition before applying the newer
-            // contents. Ordinary toolbar updates leave marked text untouched.
+            // contents. Explicit page navigation also commits composition so
+            // the text viewport and the sheet's photos/ink cannot diverge.
+            // Ordinary toolbar updates leave marked text untouched.
             applying = true
             view.unmarkText()
             applying = false
@@ -461,10 +540,16 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
             view.typingAttributes = JournalTypography.attributes(for: parent.role)
             let roles = JournalTypography.roles(in: storage, fallback: parent.role)
             appliedRoles = roles
-            DispatchQueue.main.async { [parent] in parent.roles = roles; parent.save() }
+            DispatchQueue.main.async { [weak self, parent] in
+                guard let self, self.appliedRoles == roles, self.layout?.storage.string == parent.text else { return }
+                if let onEdit = parent.onEdit { onEdit(parent.text, roles) }
+                else { parent.roles = roles }
+                parent.save()
+            }
         } else {
             view.typingAttributes = JournalTypography.attributes(for: parent.role)
         }
+        updateViewport(view)
     }
     private func changed(_ view: JournalNativeTextView) {
         guard !applying, let storage = layout?.storage else { return }
@@ -491,10 +576,83 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
         // Publish raw composition without reformatting it, so saving and sync see
         // local edits and a late composition callback cannot revive stale text.
         appliedText = storage.string; appliedRoles = roles
-        parent.text = storage.string
-        parent.roles = roles
+        if let onEdit = parent.onEdit { onEdit(storage.string, roles) }
+        else { parent.text = storage.string; parent.roles = roles }
+        updateViewport(view)
         applying = false
         parent.save()
+        if !isComposing(view) { reportSelectionPage(view, force: true) }
+    }
+    private func caretY(in view: JournalNativeTextView) -> CGFloat {
+        guard let layout else { return 0 }
+        layout.manager.ensureLayout(for: layout.container)
+        let range = selection(view)
+        let location = min(layout.storage.length, range.location + range.length)
+        if location == layout.storage.length, layout.manager.extraLineFragmentTextContainer != nil {
+            return layout.manager.extraLineFragmentRect.minY
+        }
+        guard layout.storage.length > 0, layout.manager.numberOfGlyphs > 0 else { return 0 }
+        let glyph = layout.manager.glyphIndexForCharacter(at: min(location, layout.storage.length - 1))
+        return layout.manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+    }
+    private func updateViewport(_ view: JournalNativeTextView) {
+        guard !isComposing(view), let layout else { return }
+        let offset = max(0, parent.pageOffset.isFinite ? parent.pageOffset : 0)
+        let changed = displayedPageOffset != offset
+        #if os(iOS)
+        if let view = view as? JournalPaperTextView { view.showPage(at: offset) }
+        else { view.setContentOffset(CGPoint(x: 0, y: offset), animated: false) }
+        #else
+        if let view = view as? JournalPaperTextView { view.showPage(at: offset) }
+        else { view.setBoundsOrigin(NSPoint(x: 0, y: offset)) }
+        #endif
+        guard changed else { return }
+        displayedPageOffset = offset
+        let page = Int(floor(offset / TrailLayout.pageContentHeight))
+        if Int(floor(caretY(in: view) / TrailLayout.pageContentHeight)) != page {
+            let visible = CGRect(x: 0, y: offset, width: JournalTypography.textWidth, height: TrailLayout.pageContentHeight)
+            let glyphs = layout.manager.glyphRange(forBoundingRect: visible, in: layout.container)
+            var location = layout.storage.length
+            layout.manager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, range, stop in
+                if rect.minY >= offset - 0.01 {
+                    location = layout.manager.characterIndexForGlyph(at: range.location)
+                    stop.pointee = true
+                }
+            }
+            let target = NSRange(location: location, length: 0)
+            expectedProgrammaticSelection = target
+            select(target, view: view)
+        } else {
+            expectedProgrammaticSelection = selection(view)
+        }
+        reportedPage = page
+        let selected = selection(view)
+        if layout.storage.length > 0 {
+            let location = min(selected.location, layout.storage.length - 1)
+            if let raw = layout.storage.attribute(JournalTypography.roleKey, at: location, effectiveRange: nil) as? String,
+               let role = JournalParagraphRole(rawValue: raw) {
+                view.typingAttributes = JournalTypography.attributes(for: role)
+                let previousRole = parent.role
+                // Selection changed during updateNS/UIView; mirror its style after
+                // this update without treating navigation as a formatting edit.
+                DispatchQueue.main.async { [weak self, weak view] in
+                    guard let self, let view, !self.isComposing(view), self.displayedPageOffset == offset,
+                          self.selection(view) == selected, self.pendingEditRange == nil,
+                          self.parent.role == previousRole || self.parent.role == role else { return }
+                    self.lastRole = role
+                    self.parent.role = role
+                    view.typingAttributes = JournalTypography.attributes(for: role)
+                }
+            }
+        }
+    }
+    private func reportSelectionPage(_ view: JournalNativeTextView, force: Bool = false) {
+        guard !isComposing(view) else { return }
+        let page = max(0, Int(floor(caretY(in: view) / TrailLayout.pageContentHeight)))
+        if force || reportedPage != page {
+            reportedPage = page
+            parent.selectionChanged(page)
+        }
     }
     private func willReplace(_ range: NSRange, with replacement: String?) {
         guard !applying else { return }
@@ -525,7 +683,15 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
         changed(view)
     }
     private func selectionChanged(_ view: JournalNativeTextView) {
-        guard !applying, let storage = layout?.storage, storage.length > 0 else { return }
+        guard !applying, !isComposing(view), let storage = layout?.storage else { return }
+        let selected = selection(view)
+        if expectedProgrammaticSelection == selected {
+            expectedProgrammaticSelection = nil
+            return
+        }
+        expectedProgrammaticSelection = nil
+        if pendingEditRange == nil, storage.string == appliedText { reportSelectionPage(view) }
+        guard storage.length > 0 else { return }
         let location = min(selection(view).location, storage.length - 1)
         if let raw = storage.attribute(JournalTypography.roleKey, at: location, effectiveRange: nil) as? String,
            let role = JournalParagraphRole(rawValue: raw) {

@@ -75,8 +75,8 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
 | New note | Far right of the editor toolbar | Dedicated native prominent capsule; keeps the 44 pt hit target |
 | Library | Sidebar outside the writing canvas | Hides when a note opens; the native sidebar button restores it |
-| Page viewport | 12 pt inset | Center the paper horizontally; scroll longer content vertically |
-| Paper | 600 pt wide; minimum 740 pt high | Fit width up to 100% zoom; preserve page coordinates. Ivory grain, a soft binding shade and a 3 pt paper corner |
+| Page viewport | 12 pt inset | Center the paper horizontally; scroll within a short viewport and navigate overflowing sheets |
+| Paper | Fixed 600 × 740 pt sheets | Fit width up to 100% zoom; preserve page coordinates. Ivory grain, a soft binding shade and a 3 pt paper corner |
 | Journal cover | 7 pt overhang at the left and bottom; 8 pt corners | Deep brown or forest green; editor only, behind the paper |
 | Desk | Warm linen weave with a 4 pt pitch | Woven highlights stay faint; the paper remains the reading surface |
 | First ruled line | y = 42 pt | Every later rule is 32 pt lower |
@@ -88,7 +88,8 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Text around images | 12 pt clear space; usable fragments at least 80 pt wide | Flow through available space on either side, continue below, and keep every baseline on the shared ruling; editing and PDF use the same exclusions |
 | New image size | Fit inside 260 x 300 pt, centered | Resize to at least 60 pt wide where available space permits |
 | Image resize handle | 32 pt circle, offset 10 pt from the lower-right corner | Accent fill, white icon |
-| PDF page margin | 32 pt | Uses the same paper width, text layout and image coordinates as the editor |
+| Automatic sheet content | 21 ruled rows; y = 16–688 pt | Continue at the next sheet without changing fonts or stretching the paper; the 672 pt source stride preserves ruled alignment |
+| PDF paper | Exactly 600 × 740 pt | Same disjoint source windows as the editor; native searchable text, photos and ink retain their coordinates. Complete title/question stay in PDF metadata and a nonprinting Note Details annotation |
 | Evidence-board cards | 222 pt wide; 212 pt text / 262 pt photo height | Pins anchor the threads; small stable paper rotations create a clipping-board appearance |
 | Board note / marker | 240 × 174 pt paper; 3 pt pen / 22 pt highlighter before Bold | Local annotations share the board's world coordinates; highlighter uses 30% opacity |
 | Evidence-board zoom | 12%–180% | Pan the background, drag cards, pinch to zoom or fit the entire graph |
@@ -124,7 +125,7 @@ Trash is a separate library row with a count and a native dialog. Show the note 
 
 Storage & Privacy shows the number of full local note copies and an iCloud recovery section. Direct iCloud record or zone deletion pauses sync and preserves downloaded notes. Restore iCloud from This Device confirms the upload count before rebuilding cloud copies and resuming sync. Explain that notes never downloaded cannot be restored from this device. Keep recovery controls outside the editor toolbar.
 
-- A note contains ordered sheets, each with its own text, paragraph presets, images and ink in the existing paper coordinates. The Pages menu shows the current page/count, adds a sheet and navigates between sheets; Add Page also appears below the paper. New Note remains a separate visible action. Changing sheets resets the viewport and native editor/ink history. Clearing affects the current sheet. PDF export emits every sheet in order, including blank sheets, with page numbers. Existing long pages retain their full height.
+- A note contains ordered source sections with explicit manual breaks. Text overflow automatically creates fixed-height visible sheets; the Pages menu counts and navigates all of them. Add Page inserts a deliberate blank section; New Note remains a separate visible action. Automatic sheet changes keep the native full-source editor, keyboard, selection and Undo history. Existing long text, photos and ink are displayed through disjoint ruled-row windows without rewriting the original content. The first source window is y = 0–688; subsequent windows are 672 pt tall, displayed at y = 16–688. Their source offsets advance by 672 so legacy handwriting and photos remain aligned with text. Clearing affects the visible sheet. PDF export uses exactly these same windows, including manual blank sheets; metadata does not enlarge the paper.
 - Keep frequent actions in the floating toolbar. Use a native segmented picker for Read/Write/Type on wide screens, and the compact mode menu on small screens. Put metadata and detailed settings in anchored popovers.
 - Give the journal its character through warm linen, ivory paper, a restrained cover edge and a soft paper shadow. Keep the red-thread board's cork, pins and relationship colors distinct. Glass belongs to the controls; the writing surface stays opaque.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
@@ -141,7 +142,7 @@ Button presses settle in 100 ms and release in 180 ms with no extra bounce. Poin
 
 On iPhone/iPad, use a light selection haptic for an intentional tool, color, paragraph-style or collection change. Use a soft impact for a new page, a completed image/card placement, or confirming a thread. Prepare feedback while the editor is active. Do not vibrate for keystrokes, caret movement, live drags, search, autosave or background sync. On Macs with a compatible trackpad, completed image/card placements use native alignment feedback. Ordinary Mac buttons keep native feedback.
 
-Cache typed-page measurement only within each editor, keyed by the actual text, paragraph presets and image bounds. Reuse TextKit layout for small edits and normalize only edited paragraphs, preserving native text composition and Undo. Reuse the text raster across mode changes when those inputs and page height are unchanged. Cache decoded photos within their views and ink height by the actual drawing contents, so menu and tool changes do not decode them again. Ink changes must still extend the page as needed. These caches are released with the editor and never persist note contents outside journal storage.
+Cache typed-page measurement only within each editor, keyed by the actual text, paragraph presets and image bounds. Reuse TextKit layout for small edits and normalize only edited paragraphs, preserving native text composition and Undo. Reuse the text raster across mode changes when those inputs and page height are unchanged. Cache decoded photos within their views and ink height by the actual drawing contents, so menu and tool changes do not decode them again. Overflow changes the derived sheet count rather than the paper size. Cache keys for reading rasters include the selected source offset. Ink and photo input stay inside the current content band. These caches are released with the editor and never persist note contents outside journal storage.
 
 ## Reading and editing
 

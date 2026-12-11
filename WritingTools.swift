@@ -1,7 +1,5 @@
 import SwiftUI
-#if os(iOS)
 import PencilKit
-#endif
 
 enum WritingStyle: String, Codable, CaseIterable {
     case pen, pencil, highlighter, eraser
@@ -52,10 +50,75 @@ struct InkAppearance: Codable, Equatable {
     #endif
 }
 
+// Clear just the visible sheet, retaining the portions of legacy strokes that
+// cross a page boundary. Native bitmap-erasure masks remain part of each stroke.
+enum JournalInkPageClear {
+    static func desktop(_ strokes: [InkStroke], in rect: CGRect) -> [InkStroke] {
+        strokes.flatMap { stroke -> [InkStroke] in
+            guard let first = stroke.points.first else { return [stroke] }
+            func inside(_ y: Double) -> Bool { y >= rect.minY && y < rect.maxY }
+            if stroke.points.count == 1 { return inside(first.y) ? [] : [stroke] }
+            var fragments: [[InkPoint]] = [], current: [InkPoint] = []
+            var changed = false
+            func finish() { if !current.isEmpty { fragments.append(current); current = [] } }
+            for (a, b) in zip(stroke.points, stroke.points.dropFirst()) {
+                let dy = b.y - a.y
+                var cuts = [0.0, 1.0]
+                if dy != 0 {
+                    for edge in [rect.minY, rect.maxY] {
+                        let t = (edge - a.y) / dy
+                        if t > 0 && t < 1 { cuts.append(t) }
+                    }
+                }
+                cuts.sort()
+                func point(_ t: Double) -> InkPoint { InkPoint(x: a.x + (b.x - a.x) * t, y: a.y + dy * t) }
+                for (lo, hi) in zip(cuts, cuts.dropFirst()) {
+                    if inside(point((lo + hi) / 2).y) { changed = true; finish() }
+                    else {
+                        let start = point(lo), end = point(hi)
+                        if current.last != start { current.append(start) }
+                        current.append(end)
+                    }
+                }
+            }
+            guard changed else { return [stroke] }
+            finish()
+            return fragments.map { points in
+                var clip = stroke.verticalClip ?? InkVerticalClip(minY: -Double(JournalSecurityLimits.maximumPageHeight), maxY: Double(JournalSecurityLimits.maximumPageHeight))
+                if points.allSatisfy({ $0.y <= rect.minY }) { clip.maxY = min(clip.maxY, rect.minY) }
+                else { clip.minY = max(clip.minY, rect.maxY) }
+                return InkStroke(points: points, appearance: stroke.appearance, verticalClip: clip)
+            }
+        }
+    }
+
+    static func pencil(_ drawing: PKDrawing, in rect: CGRect) -> PKDrawing {
+        PKDrawing(strokes: drawing.strokes.compactMap { stroke in
+            guard stroke.renderBounds.intersects(rect) else { return stroke }
+            guard !rect.contains(stroke.renderBounds) else { return nil }
+            var inverse = stroke.transform.inverted()
+            let cut = CGPath(rect: rect, transform: &inverse)
+            let base = stroke.mask?.cgPath ?? CGPath(rect: stroke.renderBounds.insetBy(dx: -1, dy: -1).applying(inverse), transform: nil)
+            #if os(iOS)
+            let rule: CGPathFillRule = stroke.mask?.usesEvenOddFillRule == true ? .evenOdd : .winding
+            #else
+            let rule: CGPathFillRule = stroke.mask?.windingRule == .evenOdd ? .evenOdd : .winding
+            #endif
+            let remaining = base.subtracting(cut, using: rule)
+            #if os(iOS)
+            let mask = UIBezierPath(cgPath: remaining)
+            #else
+            let mask = NSBezierPath(cgPath: remaining)
+            #endif
+            return PKStroke(ink: stroke.ink, path: stroke.path, transform: stroke.transform, mask: mask, randomSeed: stroke.randomSeed)
+        })
+    }
+}
+
 // Subtract the swept eraser from each polyline in paper coordinates. Interpolate
 // cut points so even a stroke containing only two distant samples can be trimmed.
 enum JournalStrokeEraser {
-    static func removing(from strokes: [InkStroke], start: InkPoint, end: InkPoint, width: Double) -> [InkStroke] {
+    static func removing(from strokes: [InkStroke], start: InkPoint, end: InkPoint, width: Double, within bounds: CGRect? = nil) -> [InkStroke] {
         guard width.isFinite, width > 0, [start.x, start.y, end.x, end.y].allSatisfy(\.isFinite) else { return strokes }
         let sweep = Sweep(start: start, end: end)
         return strokes.flatMap { stroke -> [InkStroke] in
@@ -66,6 +129,7 @@ enum JournalStrokeEraser {
             // inside the erased area. Nothing is painted over the underlying page.
             let radius = (width + stroke.appearance.width) / 2
             if stroke.points.count == 1 {
+                if let bounds, !bounds.contains(CGPoint(x: first.x, y: first.y)) { return [stroke] }
                 return distanceSquared(first, to: start, end) > radius * radius ? [stroke] : []
             }
             var changed = false
@@ -79,7 +143,11 @@ enum JournalStrokeEraser {
                 if !points.isEmpty { fragments.append(points); points = [] }
             }
             for (a, b) in zip(stroke.points, stroke.points.dropFirst()) {
-                guard let cut = sweep.interval(from: a, to: b, radius: radius), cut.upperBound - cut.lowerBound > 1e-8 else {
+                let swept = sweep.interval(from: a, to: b, radius: radius)
+                let cut: ClosedRange<Double>?
+                if let swept, let bounds { cut = clipped(swept, from: a, to: b, bounds: bounds) }
+                else { cut = swept }
+                guard let cut, cut.upperBound - cut.lowerBound > 1e-8 else {
                     append(a); append(b)
                     continue
                 }
@@ -96,8 +164,29 @@ enum JournalStrokeEraser {
             finishFragment()
             // New IDs let Undo replace all fragments with their exact original
             // stroke, and let the editor detect a trim that keeps the same count.
-            return fragments.map { InkStroke(points: $0, appearance: stroke.appearance) }
+            return fragments.map { points in
+                var clip = stroke.verticalClip
+                if let bounds {
+                    var limited = clip ?? InkVerticalClip(minY: -Double(JournalSecurityLimits.maximumPageHeight), maxY: Double(JournalSecurityLimits.maximumPageHeight))
+                    if points.allSatisfy({ $0.y >= bounds.maxY }) { limited.minY = max(limited.minY, bounds.maxY); clip = limited }
+                    else if points.allSatisfy({ $0.y <= bounds.minY }) { limited.maxY = min(limited.maxY, bounds.minY); clip = limited }
+                }
+                return InkStroke(points: points, appearance: stroke.appearance, verticalClip: clip)
+            }
         }
+    }
+
+    private static func clipped(_ interval: ClosedRange<Double>, from a: InkPoint, to b: InkPoint, bounds: CGRect) -> ClosedRange<Double>? {
+        var lo = interval.lowerBound, hi = interval.upperBound
+        for (origin, delta, minimum, maximum) in [(a.x, b.x - a.x, bounds.minX, bounds.maxX), (a.y, b.y - a.y, bounds.minY, bounds.maxY)] {
+            if delta == 0 { if origin < minimum || origin >= maximum { return nil } }
+            else {
+                let t1 = (minimum - origin) / delta, t2 = (maximum - origin) / delta
+                lo = max(lo, min(t1, t2)); hi = min(hi, max(t1, t2))
+                if lo >= hi { return nil }
+            }
+        }
+        return lo...hi
     }
 
     private static func interpolate(_ a: InkPoint, _ b: InkPoint, at t: Double) -> InkPoint {

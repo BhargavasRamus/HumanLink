@@ -116,11 +116,10 @@ private final class PageCheckKeys: JournalKeyStore {
             let data = try GoodnotesExport.pdf(entry: note, theme: theme)
             let pdf = PDFDocument(data: data)!
             precondition(pdf.pageCount == 3, "Export must include blank continuation sheets too")
-            // Typed paragraphs are a shared ruled-text raster in the PDF, so inspect
-            // their rendered sheets below rather than expecting extractable body text.
+            precondition(pdf.string!.contains("First sheet observations") && pdf.string!.contains("Continuation discoveries"))
+            precondition(pdf.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String == note.title)
             for index in 0..<3 {
-                precondition(pdf.page(at: index)!.string!.contains(note.title))
-                precondition(pdf.page(at: index)!.string!.contains("PAGE \(index + 1) OF 3"))
+                precondition(pdf.page(at: index)!.bounds(for: .mediaBox).size == CGSize(width: 600, height: 740))
             }
             let firstBounds = pdf.page(at: 0)!.bounds(for: .mediaBox)
             precondition(pdf.page(at: 1)!.bounds(for: .mediaBox) == firstBounds)

@@ -59,6 +59,12 @@ enum JournalSecurityLimits {
                 throw JournalStorageError.invalidData("This page exceeds the safe text or drawing limits.")
             }
             for stroke in page.desktopInk {
+                if let clip = stroke.verticalClip {
+                    guard clip.minY.isFinite, clip.maxY.isFinite, clip.minY <= clip.maxY,
+                          abs(clip.minY) <= maximumPageHeight, abs(clip.maxY) <= maximumPageHeight else {
+                        throw JournalStorageError.invalidData("A drawing exceeds the safe clipping limits.")
+                    }
+                }
                 guard stroke.appearance.width.isFinite, stroke.appearance.width > 0, stroke.appearance.width <= 100,
                       stroke.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x) <= 100_000 && abs($0.y) <= maximumPageHeight }) else {
                     throw JournalStorageError.invalidData("A drawing exceeds the safe coordinate limits.")

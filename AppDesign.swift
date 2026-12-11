@@ -225,6 +225,12 @@ enum TrailLayout {
     static let textLeading: CGFloat = 60
     static let textTrailing: CGFloat = 20
     static let textBottom: CGFloat = 22
+    static let fixedSheetHeight = minimumPageHeight
+    static let pageContentTop = firstRuleY - textBaseline
+    // Whole ruled rows keep annotations and text aligned when a source flow
+    // continues onto another fixed sheet.
+    static let pageContentHeight = floor((fixedSheetHeight - pageContentTop - textBottom) / lineHeight) * lineHeight
+    static let pageContentBottom = pageContentTop + pageContentHeight
     static let pageEdgeInset: CGFloat = 12
     static let pageViewportPadding: CGFloat = 12
     static let exportMargin: CGFloat = 32

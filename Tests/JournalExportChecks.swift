@@ -1,6 +1,7 @@
 import AppKit
 import PDFKit
 import Security
+import PencilKit
 
 // Compile with -D EXPORT_CHECK and the app's Swift source files.
 @main struct JournalExportChecks {
@@ -81,29 +82,40 @@ import Security
         for theme in TrailTheme.allCases {
             let data = try GoodnotesExport.pdf(entry: nil, theme: theme)
             let pdf = PDFDocument(data: data)!
-            precondition(pdf.pageCount == 1 && pdf.string?.contains("What do you want to find out?") == true)
+            precondition(pdf.pageCount == 1 && pdf.page(at: 0)!.bounds(for: .mediaBox).size == CGSize(width: 600, height: 740))
             let name = theme == .fieldJournal ? "HumanTrail-Field-Journal.pdf" : "HumanTrail-Expedition-Desk.pdf"
             try data.write(to: output.appendingPathComponent(name))
         }
         let sample = try GoodnotesExport.pdf(entry: note, theme: .fieldJournal)
         let samplePDF = PDFDocument(data: sample)!
-        precondition(samplePDF.pageCount == 1 && samplePDF.string?.contains(note.title) == true)
-        precondition(samplePDF.string?.contains(note.question) == true)
+        precondition(samplePDF.pageCount == 1 && samplePDF.string?.contains("Riverbank journal") == true)
+        precondition(samplePDF.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String == note.title)
+        precondition(samplePDF.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String == note.question)
         try sample.write(to: temporary.appendingPathComponent("inline-images-sample.pdf"))
         let after = try JSONEncoder().encode(note)
         let beforeObject = try JSONSerialization.jsonObject(with: before) as! NSDictionary
         let afterObject = try JSONSerialization.jsonObject(with: after) as! NSDictionary
         precondition(beforeObject == afterObject, "Export must not mutate the original note")
         try checkEraserExport(note: note, temporary: temporary)
+        try checkBoundaryInkExport(temporary: temporary)
 
         note.title = "Notes / on: water?"
         precondition(!GoodnotesExport.filename(entry: note, theme: .fieldJournal).contains("/"))
         note.question = Array(repeating: "A long question should wrap completely without losing any words.", count: 30).joined(separator: " ") + " FINAL QUESTION MARKER"
         let longPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: note, theme: .expeditionDesk))!
         try longPDF.dataRepresentation()!.write(to: temporary.appendingPathComponent("long-text-sample.pdf"))
-        let longText = longPDF.string?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        precondition(longText?.contains("FINAL QUESTION MARKER") == true, "Long text must not be clipped")
-        precondition(JournalTypography.pageHeight(for: String(repeating: "Wrapped typed text. ", count: 500)) > 740)
+        let longText = longPDF.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String
+        precondition(longText?.contains("FINAL QUESTION MARKER") == true, "Long note details must survive in PDF metadata without expanding the paper")
+        var overflow = Entry()
+        overflow.bodyText = "FIRST BODY MARKER " + String(repeating: "Wrapped typed text. ", count: 500) + " FINAL BODY MARKER"
+        let overflowPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: overflow, theme: .fieldJournal))!
+        precondition(overflowPDF.pageCount > 1)
+        for index in 0..<overflowPDF.pageCount {
+            precondition(overflowPDF.page(at: index)!.bounds(for: .mediaBox).size == CGSize(width: 600, height: 740))
+        }
+        let bodyWords = overflowPDF.string!.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        precondition(bodyWords.contains("FIRST BODY MARKER") && bodyWords.contains("FINAL BODY MARKER"))
+        try overflowPDF.dataRepresentation()!.write(to: temporary.appendingPathComponent("automatic-pages.pdf"))
         let ruled = RuledTextLayout(text: "A title\nA subtitle\nA body paragraph long enough to wrap naturally onto the following ruled line without shrinking its font size.\nA quotation.",
                                    roles: [.title, .subtitle, .body, .quote])
         let range = ruled.manager.glyphRange(for: ruled.container)
@@ -180,7 +192,8 @@ import Security
         let data = try GoodnotesExport.pdf(entry: erased, theme: .fieldJournal)
         try data.write(to: temporary.appendingPathComponent("stroke-eraser-sample.pdf"))
         let actual = PDFDocument(data: data)!
-        precondition(actual.string?.contains(note.title) == true && actual.string?.contains(note.question) == true)
+        precondition(actual.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String == note.title)
+        precondition(actual.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String == note.question)
         var expected = note
         expected.desktopInk = [note.desktopInk[0],
             InkStroke(points: [InkPoint(x: 70, y: 300), InkPoint(x: 189, y: 300)], appearance: note.desktopInk[1].appearance),
@@ -195,6 +208,41 @@ import Security
         let originalPDF = PDFDocument(data: try GoodnotesExport.pdf(entry: note, theme: .fieldJournal))!
         precondition(pixels(actual) == pixels(expectedPDF), "PDF must retain both ends of partially erased strokes, text, photos and ruling")
         precondition(pixels(actual) != pixels(originalPDF), "Erased handwriting must visibly disappear in the PDF")
+    }
+
+    @MainActor static func checkBoundaryInkExport(temporary: URL) throws {
+        func pixels(_ pdf: PDFDocument, _ index: Int) -> Data {
+            let image = pdf.page(at: index)!.thumbnail(of: CGSize(width: 600, height: 740), for: .mediaBox)
+            return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!.dataProvider!.data! as Data
+        }
+        let blank = PDFDocument(data: try GoodnotesExport.pdf(entry: nil, theme: .fieldJournal))!
+        var source = Entry()
+        source.desktopInk = [InkStroke(points: [InkPoint(x: 100, y: 680), InkPoint(x: 100, y: 720)],
+                                       appearance: InkAppearance(style: .pen, color: .blue, width: 20))]
+        let before = PDFDocument(data: try GoodnotesExport.pdf(entry: source, theme: .fieldJournal))!
+        let band = JournalPagination.slices(for: source.pages)[0].sourceRect
+        source.desktopInk = JournalInkPageClear.desktop(source.desktopInk, in: band)
+        let cleared = PDFDocument(data: try GoodnotesExport.pdf(entry: source, theme: .fieldJournal))!
+        precondition(pixels(cleared, 0) == pixels(blank, 0), "Round caps must not leak back onto a cleared sheet")
+        precondition(pixels(cleared, 1) == pixels(before, 1), "Clearing must preserve the adjacent sheet's exact rendered ink")
+        let decoded = try JSONDecoder().decode(Entry.self, from: JSONEncoder().encode(source))
+        precondition(decoded.desktopInk[0].verticalClip?.minY == 688)
+        try cleared.dataRepresentation()!.write(to: temporary.appendingPathComponent("boundary-clear.pdf"))
+
+        let points = [680.0, 720.0].enumerated().map { index, y in
+            PKStrokePoint(location: CGPoint(x: 200, y: y), timeOffset: Double(index), size: CGSize(width: 12, height: 12),
+                          opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let drawing = PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black),
+                                                 path: PKStrokePath(controlPoints: points, creationDate: Date()))])
+        source = Entry(); source.ink = drawing.dataRepresentation()
+        let native = PDFDocument(data: try GoodnotesExport.pdf(entry: source, theme: .fieldJournal))!
+        precondition(native.pageCount == 2 && pixels(native, 1) != pixels(blank, 0), "Mac PDF export must include iPhone handwriting")
+        source.ink = JournalInkPageClear.pencil(drawing, in: band).dataRepresentation()
+        let nativeCleared = PDFDocument(data: try GoodnotesExport.pdf(entry: source, theme: .fieldJournal))!
+        precondition(pixels(nativeCleared, 0) == pixels(blank, 0), "Native clear must remove ink only inside the selected band")
+        precondition(pixels(nativeCleared, 1) == pixels(native, 1), "Native masks must preserve the adjacent band's appearance")
+        try native.dataRepresentation()!.write(to: temporary.appendingPathComponent("native-ink-overflow.pdf"))
     }
 
     @MainActor static func checkImageTextFlow(imageData: Data, temporary: URL) throws {
@@ -286,8 +334,8 @@ import Security
         precondition(view.string.isEmpty, "Clearing text must also clear the live native editor")
         var inkOnly = Entry()
         inkOnly.desktopInk = [InkStroke(points: [InkPoint(x: 60, y: 1100)])]
-        precondition(inkOnly.paperHeight >= 1100 + TrailLayout.textBottom,
-                     "Clearing text must not crop ink on a longer page")
+        precondition(JournalPagination.slices(for: inkOnly.pages).count == 2,
+                     "Existing ink below the first sheet must appear on a continuation")
 
         let styled = RuledTextLayout(text: "River journal\nAlong the riverbank\n" + String(text.prefix(200)) + "\n" + String(text.prefix(300)),
                                     roles: [.title, .subtitle, .quote, .body], images: cases[2])

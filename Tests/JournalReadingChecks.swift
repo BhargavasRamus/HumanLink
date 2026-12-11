@@ -24,8 +24,13 @@ import SwiftUI
             precondition(textEditors.isEmpty == (mode != .type), "Only Type may install a native text editor")
             if mode == nil || mode == .read {
                 let scrollViews = descendants(view).compactMap { $0 as? NSScrollView }
-                precondition(scrollViews.contains { ($0.documentView?.bounds.height ?? 0) > $0.contentView.bounds.height },
-                             "Long notes must retain a scrollable reading surface")
+                precondition(!scrollViews.isEmpty, "Paper must remain scrollable in a short viewport")
+                let sheets = EditorPageMetrics().sheets(for: entry.pages)
+                precondition(sheets.count == 3, "Long notes must continue on fixed sheets")
+                let layout = RuledTextLayout(text: entry.bodyText, roles: entry.bodyParagraphStyles)
+                let text = entry.bodyText as NSString
+                let reconstructed = sheets.map { text.substring(with: $0.textRange(using: layout)) }.joined()
+                precondition(reconstructed == entry.bodyText, "All reading text must be reachable once across automatic sheets")
             }
             window.orderOut(nil)
         }
@@ -33,7 +38,7 @@ import SwiftUI
         let beforeObject = try JSONSerialization.jsonObject(with: before) as! NSDictionary
         let afterObject = try JSONSerialization.jsonObject(with: after) as! NSDictionary
         precondition(beforeObject == afterObject, "Opening and rendering modes must not mutate a note")
-        print("Passed: default reading surface, native editor isolation, unchanged note content and scrollable reading.")
+        print("Passed: default reading surface, native editor isolation, unchanged note content and complete fixed-sheet reading.")
     }
 
     @MainActor private static func descendants(_ view: NSView) -> [NSView] {
