@@ -177,7 +177,13 @@ enum TrailLayout {
     static let evidenceLabelWidth: CGFloat = 320
     static let evidenceInspectorWidth: CGFloat = 310
     static let evidenceMinimumZoom: CGFloat = 0.12
-    static let evidenceMaximumZoom: CGFloat = 1.8
+    static let evidenceMaximumZoom: CGFloat = 3
+    static let boardHeaderSpacing: CGFloat = 8
+    static let boardCollectionMaxWidth: CGFloat = 220
+    static let boardHeaderVerticalPadding: CGFloat = 6
+    static let boardControlInset: CGFloat = 12
+    static let boardFitPadding: CGFloat = 28
+    static let boardFitMaximumZoom: CGFloat = 1.6
     static let boardNoteWidth: CGFloat = 240
     static let boardNoteHeight: CGFloat = 174
     static let boardPenWidth: Double = 3
@@ -256,6 +262,14 @@ enum TrailLayout {
     static let editorToolbarMaxWidth: CGFloat = 940
     static let editorTitleWidth: CGFloat = 160
     static let inputModePickerWidth: CGFloat = 216
+    static let compactModePickerWidth: CGFloat = 136
+    static let modePickerInset: CGFloat = 2
+    static let modeLabelSpacing: CGFloat = 4
+    static let wideEditorToolbarWidth: CGFloat = 900
+    static let standardEditorToolbarWidth: CGFloat = 560
+    static let compactEditorToolbarWidth: CGFloat = 320
+    static let editorContextToolWidth: CGFloat = 110
+    static let editorImageToolWidth: CGFloat = 80
     static let toolbarSymbolSize: CGFloat = 15
     static let paperCornerRadius: CGFloat = 3
     static let journalCoverRadius: CGFloat = 8
@@ -276,10 +290,36 @@ enum TrailLayout {
     static var textTop: CGFloat { firstRuleY - textBaseline }
 }
 
+// Choose from the viewport alone, so changing modes never changes toolbar density.
+enum EditorToolbarLayout {
+    case wide, standard, compact, minimal
+
+    init(availableWidth: CGFloat) {
+        if availableWidth >= TrailLayout.wideEditorToolbarWidth { self = .wide }
+        else if availableWidth >= TrailLayout.standardEditorToolbarWidth { self = .standard }
+        else if availableWidth >= TrailLayout.compactEditorToolbarWidth { self = .compact }
+        else { self = .minimal }
+    }
+    var labelledModes: Bool { self == .wide || self == .standard }
+    var separatePages: Bool { labelledModes }
+    var directContextTool: Bool { self != .minimal }
+    var directImageTools: Bool { labelledModes }
+    var labelledTools: Bool { self == .wide }
+    var spacing: CGFloat { self == .wide ? TrailLayout.toolbarSpacing : TrailLayout.compactToolbarSpacing }
+}
+
+enum EditorPaperViewport {
+    static func scale(width: CGFloat, expandsToFill: Bool) -> CGFloat {
+        let fit = max(0.001, width / TrailLayout.pageWidth)
+        return expandsToFill ? fit : min(1, fit)
+    }
+}
+
 // Short, interruptible feedback. Never animate text layout or live ink.
 enum TrailMotion {
     static let press = Animation.easeOut(duration: 0.10)
     static let settle = Animation.snappy(duration: 0.18, extraBounce: 0)
+    static let modeSelection = Animation.easeOut(duration: 0.14)
     static let navigation = Animation.easeInOut(duration: 0.20)
     static let pressedScale: CGFloat = 0.985
 }

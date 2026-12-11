@@ -101,6 +101,11 @@ import CryptoKit
             try render(ThreadBoard(journal: journal, chatGPT: connection, automaticGrouping: .constant(false),
                                    theme: .fieldJournal, initialEntryID: entries[0].id, openEntry: { _ in }),
                        size: CGSize(width: 390, height: 800), to: output.appendingPathComponent("evidence-board-compact.png"))
+            for size in [CGSize(width: 834, height: 1194), CGSize(width: 1194, height: 834), CGSize(width: 600, height: 834)] {
+                try render(ThreadBoard(journal: journal, chatGPT: connection, automaticGrouping: .constant(false),
+                                       theme: .fieldJournal, initialEntryID: entries[0].id, openEntry: { _ in }),
+                           size: size, to: output.appendingPathComponent("evidence-board-\(Int(size.width))x\(Int(size.height)).png"))
+            }
         }
         print("Passed: complete web, stable layout, saved positions, markup persistence/migration, zoom coordinates, eraser sweeps, scoped undo/redo and unchanged approvals.")
     }
@@ -170,7 +175,7 @@ import CryptoKit
         precondition(!journal.applyBoardMarkup(BoardMarkupChange(before: [], after: [blank])))
         // A stale undo must not overwrite a change made in another window.
         precondition(!journal.applyBoardMarkup(BoardMarkupChange(before: [note], after: [])))
-        for zoom: CGFloat in [0.12, 0.5, 1, 1.8] {
+        for zoom: CGFloat in [TrailLayout.evidenceMinimumZoom, 0.5, 1, 1.8, TrailLayout.evidenceMaximumZoom] {
             let viewport = BoardViewport(center: CGPoint(x: 425, y: -260), scale: zoom, size: CGSize(width: 390, height: 800))
             let point = CGPoint(x: -350, y: 800), roundTrip = viewport.world(viewport.screen(point))
             precondition(hypot(roundTrip.x - point.x, roundTrip.y - point.y) < 0.0001)

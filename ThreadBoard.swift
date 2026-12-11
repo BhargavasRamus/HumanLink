@@ -65,7 +65,8 @@ struct ThreadBoard: View {
                         .background { TrailSurface(theme: theme) }
                 } else {
                     EvidenceCanvas(journal: journal, entries: entries, threads: threads, collectionID: groupID, selectedID: focusedID,
-                                   focusRequest: focusRequest, select: { focus($0, center: false) }, open: open,
+                                   focusRequest: focusRequest, select: { focus($0, center: false) },
+                                   inspect: { focus($0, center: false); showingStory = true }, open: open,
                                    review: { editingThread = $0 }, connect: { source, target in
                         draft = ThreadDraft(source: source, target: target)
                     })
@@ -81,6 +82,9 @@ struct ThreadBoard: View {
                 }
             }
             .foregroundStyle(TrailTheme.ink).navigationTitle("Red Threads")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
             .sheet(item: $draft) { item in
                 ThreadComposer(journal: journal, theme: theme, initialSourceID: item.source, initialTargetID: item.target) { source in
@@ -111,47 +115,92 @@ struct ThreadBoard: View {
         .font(TrailTypography.body).tint(theme.accent).trailPrivacyShield(theme: theme)
     }
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FolioLabel(title: "A WEB OF THOUGHTS", color: theme.accent)
-                    Text(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "Your story, connected")
-                        .font(TrailTypography.fieldTitle).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Picker("Story", selection: $groupID) {
-                    Text("All Thoughts").tag(Optional<UUID>.none)
-                    ForEach(journal.groups) { Text($0.name).tag(Optional($0.id)) }
-                }.labelsHidden().pickerStyle(.menu).accessibilityLabel("Choose a story collection")
-            }
+        VStack(alignment: .leading, spacing: TrailLayout.boardHeaderSpacing) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { actions }.fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 10) { actions } }.frame(height: 44)
+                HStack(spacing: TrailLayout.boardHeaderSpacing) {
+                    collectionMenu
+                    Spacer(minLength: TrailLayout.boardHeaderSpacing)
+                    actions(compact: false)
+                }.fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: TrailLayout.boardHeaderSpacing) {
+                    collectionMenu
+                    Spacer(minLength: TrailLayout.boardHeaderSpacing)
+                    actions(compact: true)
+                }.fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: TrailLayout.boardHeaderSpacing) {
+                    collectionMenu
+                    Spacer(minLength: TrailLayout.boardHeaderSpacing)
+                    actions(compact: true, iconOnly: true)
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: TrailLayout.boardHeaderSpacing) {
+                    collectionMenu
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: TrailLayout.boardHeaderSpacing) { actions(compact: false) }
+                    }.frame(height: TrailLayout.touchTarget)
+                }
             }
-            HStack(spacing: 14) {
+            HStack(spacing: TrailLayout.fieldSpacing) {
                 legend("Confirmed", color: TrailPalette.confirmedThread, suggested: false)
                 legend("Suggested", color: TrailPalette.suggestedThread, suggested: true)
                 Spacer(minLength: 0)
-                Text("\(entries.count) thoughts · \(threads.count) threads").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                Text("\(entries.count) thoughts · \(threads.count) threads")
+                    .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
-        }.padding(.horizontal, 18).padding(.vertical, 12).background(.regularMaterial)
+        }
+        .padding(.horizontal, TrailLayout.popoverPadding)
+        .padding(.vertical, TrailLayout.boardHeaderVerticalPadding)
+        .background(.regularMaterial)
     }
-    @ViewBuilder private var actions: some View {
+    private var collectionMenu: some View {
+        Menu {
+            Picker("Story", selection: $groupID) {
+                Text("All Thoughts").tag(Optional<UUID>.none)
+                ForEach(journal.groups) { Text($0.name).tag(Optional($0.id)) }
+            }
+        } label: {
+            Label(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "All Thoughts",
+                  systemImage: "rectangle.stack")
+                .font(TrailTypography.headline).lineLimit(1)
+                .frame(maxWidth: TrailLayout.boardCollectionMaxWidth, minHeight: TrailLayout.touchTarget, alignment: .leading)
+        }
+        .accessibilityLabel("Choose a story collection")
+        .accessibilityValue(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "All Thoughts")
+    }
+    @ViewBuilder private func actions(compact: Bool, iconOnly: Bool = false) -> some View {
         Button("New Thread", systemImage: "plus") { draft = ThreadDraft(source: focusedID, target: nil) }
+            .labelStyle(EditorNewNoteLabelStyle(compact: iconOnly))
+            .foregroundStyle(TrailPalette.onAccent)
+            .accessibilityLabel("New Thread")
             .buttonStyle(.borderedProminent).disabled(journal.entries.count < 2)
+            .frame(minHeight: TrailLayout.touchTarget)
         Button(findingConnections ? "Finding…" : "Find AI Connections", systemImage: "sparkles") {
             if chatGPT.ready { requestID = UUID() } else { showingChatGPT = true }
-        }.buttonStyle(.bordered)
+        }.labelStyle(EditorNewNoteLabelStyle(compact: iconOnly))
+            .buttonStyle(.bordered)
+            .accessibilityLabel(findingConnections ? "Finding AI Connections" : "Find AI Connections")
+            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
             .disabled(chatGPT.busy || findingConnections || focusedEntry == nil || focusedID.map(journal.isContentLoaded) == false || candidates.isEmpty)
             .help("Suggest connections from the selected thought. Review them in yellow before approving.")
         if findingConnections { ProgressView().controlSize(.small); Button("Cancel") { requestID = nil } }
         Button("AI Provider", systemImage: "person.crop.circle.badge.checkmark") { showingChatGPT = true }
+            .labelStyle(EditorNewNoteLabelStyle(compact: compact))
             .buttonStyle(.bordered).disabled(chatGPT.busy)
-            .help(chatGPT.connectionSummary)
-        Button("Follow the Story", systemImage: "text.alignleft") { showingStory.toggle() }.buttonStyle(.bordered)
+            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
+            .accessibilityLabel("AI Provider").help(chatGPT.connectionSummary)
+        Button("Follow the Story", systemImage: "text.alignleft") { showingStory.toggle() }
+            .labelStyle(EditorNewNoteLabelStyle(compact: compact))
+            .buttonStyle(.bordered)
+            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
+            .accessibilityLabel("Follow the Story")
+            .accessibilityValue(showingStory ? "Open" : "Closed")
         Menu {
             ForEach(entries) { entry in Button(entry.threadTitle) { focus(entry.id, center: true) } }
-        } label: { Label("Find Thought", systemImage: "magnifyingglass") }.disabled(entries.isEmpty)
+        } label: {
+            Label("Find Thought", systemImage: "magnifyingglass")
+                .labelStyle(EditorNewNoteLabelStyle(compact: compact))
+                .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
+        }.disabled(entries.isEmpty).accessibilityLabel("Find Thought")
     }
     private func legend(_ title: String, color: Color, suggested: Bool) -> some View {
         HStack(spacing: 5) {
@@ -162,7 +211,7 @@ struct ThreadBoard: View {
         }
     }
     private func focus(_ id: UUID, center: Bool) {
-        focusedID = id; trace = [id]; showingStory = true
+        focusedID = id; trace = [id]
         if center { focusRequest = BoardFocusRequest(id: id) }
     }
     private func follow(_ id: UUID) {

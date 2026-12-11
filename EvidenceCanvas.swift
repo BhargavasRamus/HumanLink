@@ -9,12 +9,14 @@ struct EvidenceCanvas: View {
     let selectedID: UUID?
     let focusRequest: BoardFocusRequest?
     let select: (UUID) -> Void
+    let inspect: (UUID) -> Void
     let open: (UUID) -> Void
     let review: (JournalThread) -> Void
     let connect: (UUID, UUID) -> Void
     @State private var automatic: [UUID: BoardPlacement] = [:]
     @State private var live: [UUID: BoardPlacement] = [:]
     @State private var zoom: CGFloat = 1
+    @State private var followsGraphFit = true
     @State private var center = CGPoint.zero
     @State private var panOrigin: CGPoint?
     @State private var draggedID: UUID?
@@ -107,13 +109,14 @@ struct EvidenceCanvas: View {
                             .gesture(cardGesture(entry, placement: placement))
                             .contextMenu {
                                 Button("Open Note", systemImage: "doc.text") { open(entry.id) }
-                                Button("Follow This Thought", systemImage: "point.3.connected.trianglepath.dotted") { select(entry.id) }
+                                Button("Follow This Thought", systemImage: "point.3.connected.trianglepath.dotted") { inspect(entry.id) }
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(entry.threadTitle). \(entry.question). \(threads.filter { $0.otherEntryID(from: entry.id) != nil }.count) connections.")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { select(entry.id) }
                             .accessibilityAction(named: "Open Note") { open(entry.id) }
+                            .accessibilityAction(named: "Follow This Thought") { inspect(entry.id) }
                             .accessibilityAction(named: "Move Left") { move(entry.id, placement: placement, dx: -40, dy: 0) }
                             .accessibilityAction(named: "Move Right") { move(entry.id, placement: placement, dx: 40, dy: 0) }
                             .accessibilityAction(named: "Move Up") { move(entry.id, placement: placement, dx: 0, dy: -40) }
@@ -129,13 +132,19 @@ struct EvidenceCanvas: View {
             }
             .coordinateSpace(name: "evidence-viewport").clipped()
             .simultaneousGesture(MagnificationGesture().updating($magnification) { value, state, _ in state = value }
-                .onEnded { value in zoom = clampedZoom(zoom * value) })
-            .overlay(alignment: .bottomTrailing) { zoomControls(size: proxy.size).padding(16) }
+                .onEnded { value in followsGraphFit = false; zoom = clampedZoom(zoom * value) })
+            .overlay(alignment: .bottomTrailing) { zoomControls(size: proxy.size).padding(TrailLayout.boardControlInset) }
             .overlay(alignment: .topLeading) {
-                BoardMarkupPalette(expanded: $markupExpanded, tool: $markupTool, color: $markupColor, bold: $boldMarkup,
-                                   canUndo: markupHistory.canUndo, canRedo: markupHistory.canRedo,
-                                   undo: { markupHistory.undo(in: journal) }, redo: { markupHistory.redo(in: journal) },
-                                   addNote: addBoardNote).padding(16)
+                Group {
+                    if markupExpanded {
+                        ScrollView(.horizontal, showsIndicators: false) { markupPalette }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: max(0, min(proxy.size.width - 2 * TrailLayout.boardControlInset,
+                                                     CGFloat(BoardMarkupTool.allCases.count + 2) * TrailLayout.touchTarget + 2 * TrailLayout.toolbarVerticalPadding)), alignment: .leading)
+                    } else {
+                        markupPalette
+                    }
+                }.padding(TrailLayout.boardControlInset)
             }
             .overlay(alignment: .bottomLeading) {
                 if proxy.size.width > 700 {
@@ -148,9 +157,9 @@ struct EvidenceCanvas: View {
             }
             .task(id: graphKey) {
                 automatic = EvidenceLayout.arrange(entries: journal.entries, threads: journal.threads)
-                fit(size: proxy.size)
+                if followsGraphFit { fit(size: proxy.size) }
             }
-            .onChange(of: proxy.size) { _, size in fit(size: size) }
+            .onChange(of: proxy.size) { _, size in if followsGraphFit { fit(size: size) } }
             .onChange(of: magnification) { _, value in if value != 1 { cancelMarkupGesture(retainViewport: true) } }
             .onChange(of: markupExpanded) { _, _ in cancelMarkupGesture() }
             .onChange(of: markupTool) { old, tool in
@@ -164,6 +173,7 @@ struct EvidenceCanvas: View {
             }
             .onChange(of: focusRequest) { _, request in
                 guard let request, let placement = positions[request.id], let note = entries.first(where: { $0.id == request.id }) else { return }
+                followsGraphFit = false
                 center = CGPoint(x: CGFloat(placement.x), y: CGFloat(placement.y) + EvidenceLayout.cardSize(note).height / 2)
                 zoom = max(zoom, 0.7)
             }
@@ -175,6 +185,13 @@ struct EvidenceCanvas: View {
                 markupTool = .move
             }, remove: { commitMarkup(BoardMarkupChange(before: [draft.annotation], after: [])) })
         }
+    }
+
+    private var markupPalette: some View {
+        BoardMarkupPalette(expanded: $markupExpanded, tool: $markupTool, color: $markupColor, bold: $boldMarkup,
+                           canUndo: markupHistory.canUndo, canRedo: markupHistory.canRedo,
+                           undo: { markupHistory.undo(in: journal) }, redo: { markupHistory.redo(in: journal) },
+                           addNote: addBoardNote)
     }
 
     @ViewBuilder private func markupLayer(viewport: BoardViewport) -> some View {
@@ -295,13 +312,15 @@ struct EvidenceCanvas: View {
         var box = EvidenceLayout.bounds(entries: entries, placements: placements)
         for mark in annotations { box = box.union(mark.bounds.insetBy(dx: -24, dy: -24)) }
         center = CGPoint(x: box.midX, y: box.midY)
-        let horizontalPadding = min(TrailLayout.evidencePadding, size.width * 0.06)
-        let verticalPadding = min(TrailLayout.evidencePadding, size.height * 0.08)
-        zoom = clampedZoom(min(1.08, min(max(1, size.width - 2 * horizontalPadding) / max(1, box.width),
+        followsGraphFit = true
+        let horizontalPadding = min(TrailLayout.boardFitPadding, size.width * 0.06)
+        let verticalPadding = min(max(TrailLayout.boardFitPadding, TrailLayout.touchTarget + 2 * TrailLayout.boardControlInset), size.height * 0.2)
+        zoom = clampedZoom(min(TrailLayout.boardFitMaximumZoom, min(max(1, size.width - 2 * horizontalPadding) / max(1, box.width),
                                       max(1, size.height - 2 * verticalPadding) / max(1, box.height))))
     }
     private var panGesture: some Gesture {
         DragGesture(minimumDistance: 5).onChanged { value in
+            followsGraphFit = false
             if panOrigin == nil { panOrigin = center }
             let origin = panOrigin ?? center
             center = CGPoint(x: origin.x - value.translation.width / scale, y: origin.y - value.translation.height / scale)
@@ -396,10 +415,10 @@ struct EvidenceCanvas: View {
     }
     private func zoomControls(size: CGSize) -> some View {
         HStack(spacing: 0) {
-            Button { zoom = clampedZoom(zoom / 1.2) } label: { Image(systemName: "minus").frame(width: 44, height: 44) }
+            Button { followsGraphFit = false; zoom = clampedZoom(zoom / 1.2) } label: { Image(systemName: "minus").frame(width: 44, height: 44) }
                 .accessibilityLabel("Zoom out")
             Text("\(Int(scale * 100))%").font(TrailTypography.caption).monospacedDigit().frame(width: 42)
-            Button { zoom = clampedZoom(zoom * 1.2) } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+            Button { followsGraphFit = false; zoom = clampedZoom(zoom * 1.2) } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
                 .accessibilityLabel("Zoom in")
             Divider().frame(height: 20)
             Button { fit(size: size) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }

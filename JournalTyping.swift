@@ -245,16 +245,17 @@ enum JournalTypography {
         let proposed = measuredPageHeight(for: text, roles: roles, images: images)
         return min(JournalSecurityLimits.maximumPageHeight, proposed.isFinite ? proposed : TrailLayout.minimumPageHeight)
     }
-    static func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat, pageOffset: CGFloat = 0) -> Image? {
+    static func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat, pageOffset: CGFloat = 0, renderScale: CGFloat = 2) -> Image? {
         guard !text.isEmpty else { return nil }
         let layout = RuledTextLayout(text: text, roles: roles, images: images)
-        return image(layout: layout, height: height, pageOffset: pageOffset)
+        return image(layout: layout, height: height, pageOffset: pageOffset, renderScale: renderScale)
     }
-    static func image(layout: RuledTextLayout, height: CGFloat, pageOffset: CGFloat = 0) -> Image? {
+    static func image(layout: RuledTextLayout, height: CGFloat, pageOffset: CGFloat = 0, renderScale: CGFloat = 2) -> Image? {
         guard layout.storage.length > 0 else { return nil }
         let boundedHeight = min(JournalSecurityLimits.maximumPageHeight, max(1, height.isFinite ? height : 1))
         let size = CGSize(width: textWidth, height: boundedHeight)
-        let rasterScale = min(2, sqrt(JournalSecurityLimits.maximumRasterPixels / (size.width * size.height)))
+        let preferredScale = renderScale.isFinite ? max(1, renderScale) : 2
+        let rasterScale = min(preferredScale, sqrt(JournalSecurityLimits.maximumRasterPixels / (size.width * size.height)))
         let offset = max(0, pageOffset.isFinite ? pageOffset : 0)
         let visible = CGRect(x: 0, y: offset, width: textWidth, height: boundedHeight)
         let range = layout.manager.glyphRange(forBoundingRect: visible, in: layout.container)
@@ -287,10 +288,11 @@ final class JournalTextRaster {
     private var bounds: [CGRect] = []
     private var height: CGFloat = 0
     private var pageOffset: CGFloat = 0
+    private var renderScale: CGFloat = 0
     private var layout: RuledTextLayout?
     private var rendered: Image?
 
-    func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat, pageOffset: CGFloat = 0) -> Image? {
+    func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat, pageOffset: CGFloat = 0, renderScale: CGFloat = 2) -> Image? {
         let bounds = images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
         let sourceChanged = self.text != text || self.roles != roles || self.bounds != bounds
         if sourceChanged {
@@ -298,9 +300,9 @@ final class JournalTextRaster {
             // Moving between sheet windows reuses it; editing creates a new snapshot.
             layout = text.isEmpty ? nil : RuledTextLayout(text: text, roles: roles, images: images)
         }
-        if sourceChanged || self.height != height || self.pageOffset != pageOffset {
-            self.text = text; self.roles = roles; self.bounds = bounds; self.height = height; self.pageOffset = pageOffset
-            rendered = layout.flatMap { JournalTypography.image(layout: $0, height: height, pageOffset: pageOffset) }
+        if sourceChanged || self.height != height || self.pageOffset != pageOffset || self.renderScale != renderScale {
+            self.text = text; self.roles = roles; self.bounds = bounds; self.height = height; self.pageOffset = pageOffset; self.renderScale = renderScale
+            rendered = layout.flatMap { JournalTypography.image(layout: $0, height: height, pageOffset: pageOffset, renderScale: renderScale) }
         }
         return rendered
     }
@@ -313,17 +315,18 @@ struct JournalTypedContent: View, Equatable {
     let pageHeight: CGFloat
     var pageOffset: CGFloat = 0
     var raster: JournalTextRaster? = nil
+    var renderScale: CGFloat = 2
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight && lhs.pageOffset == rhs.pageOffset && lhs.raster === rhs.raster &&
+        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight && lhs.pageOffset == rhs.pageOffset && lhs.raster === rhs.raster && lhs.renderScale == rhs.renderScale &&
         lhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) } ==
         rhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
     }
 
     private var renderedImage: Image? {
         let height = pageHeight - JournalTypography.topInset - TrailLayout.textBottom
-        if let raster { return raster.image(text: text, roles: roles, images: images, height: height, pageOffset: pageOffset) }
-        return JournalTypography.image(text: text, roles: roles, images: images, height: height, pageOffset: pageOffset)
+        if let raster { return raster.image(text: text, roles: roles, images: images, height: height, pageOffset: pageOffset, renderScale: renderScale) }
+        return JournalTypography.image(text: text, roles: roles, images: images, height: height, pageOffset: pageOffset, renderScale: renderScale)
     }
 
     var body: some View {
@@ -344,6 +347,7 @@ struct JournalTypingView: UIViewRepresentable {
     @Binding var roles: [JournalParagraphRole]
     @Binding var role: JournalParagraphRole
     var images: [JournalImage] = []
+    var renderScale: CGFloat = 2
     let save: () -> Void
     var pageOffset: CGFloat = 0
     var pageHeight: CGFloat = TrailLayout.minimumPageHeight
@@ -354,6 +358,7 @@ struct JournalTypingView: UIViewRepresentable {
         let layout = RuledTextLayout(text: text, roles: roles, images: images)
         context.coordinator.layout = layout
         let view = JournalPaperTextView(frame: .zero, textContainer: layout.container)
+        view.requestedRenderScale = renderScale
         view.backgroundColor = .clear
         view.isScrollEnabled = false
         view.textContainerInset = .zero
@@ -375,13 +380,20 @@ struct JournalTypingView: UIViewRepresentable {
         // text width rather than expanding to the text view's intrinsic size.
         CGSize(width: JournalTypography.textWidth, height: proposal.height ?? pageHeight)
     }
-    func updateUIView(_ view: UITextView, context: Context) { context.coordinator.update(self, view: view) }
+    func updateUIView(_ view: UITextView, context: Context) {
+        (view as? JournalPaperTextView)?.requestedRenderScale = renderScale
+        context.coordinator.update(self, view: view)
+    }
     static func dismantleUIView(_ view: UITextView, coordinator: JournalTextCoordinator) {
         view.resignFirstResponder()
     }
 }
 
 final class JournalPaperTextView: UITextView {
+    // Magnified paper needs matching backing density, while keeping logical coordinates.
+    var requestedRenderScale: CGFloat = 2 {
+        didSet { if oldValue != requestedRenderScale { setNeedsLayout() } }
+    }
     private var fixedPageOffset: CGFloat?
     func showPage(at offset: CGFloat) {
         fixedPageOffset = max(0, offset.isFinite ? offset : 0)
@@ -400,6 +412,17 @@ final class JournalPaperTextView: UITextView {
         if let fixedPageOffset, abs(super.contentOffset.y - fixedPageOffset) > 0.01 || super.contentOffset.x != 0 {
             super.setContentOffset(CGPoint(x: 0, y: fixedPageOffset), animated: false)
         }
+        let scale = requestedRenderScale.isFinite ? max(1, requestedRenderScale) : 2
+        func updateLayer(_ layer: CALayer) {
+            if layer.contentsScale != scale { layer.contentsScale = scale; layer.setNeedsDisplay() }
+            layer.sublayers?.forEach(updateLayer)
+        }
+        func updateView(_ view: UIView) {
+            if view.contentScaleFactor != scale { view.contentScaleFactor = scale; view.setNeedsDisplay() }
+            view.subviews.forEach(updateView)
+        }
+        updateView(self)
+        updateLayer(layer)
     }
     override func scrollRangeToVisible(_ range: NSRange) {
         if fixedPageOffset == nil { super.scrollRangeToVisible(range) }
@@ -411,6 +434,7 @@ struct JournalTypingView: NSViewRepresentable {
     @Binding var roles: [JournalParagraphRole]
     @Binding var role: JournalParagraphRole
     var images: [JournalImage] = []
+    var renderScale: CGFloat = 2
     let save: () -> Void
     var pageOffset: CGFloat = 0
     var pageHeight: CGFloat = TrailLayout.minimumPageHeight

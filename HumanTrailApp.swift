@@ -235,6 +235,7 @@ struct JournalView: View {
     @State private var exportIssue: String?
     @State private var writing = InkAppearance()
     @State private var sheet: JournalSheet?
+    @State private var showingThreadBoard = false
     @State private var pendingSuggestion: PendingGroupSuggestion?
     @State private var groupingMessage: String?
     @State private var noteToDelete: Entry?
@@ -251,7 +252,7 @@ struct JournalView: View {
         NavigationSplitView(columnVisibility: $columns) {
             JournalLibrary(journal: journal, selected: $selected, scope: $scope, search: $search,
                            theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
-                           showThreads: { sheet = .threads }, showChatGPT: { sheet = .chatGPT },
+                           showThreads: { showThreads() }, showChatGPT: { sheet = .chatGPT },
                            showStorage: { sheet = .storage }, deleteNote: requestDeletion,
                            showSuggestions: { sheet = .suggestions }, shelf: $shelf, showTrash: { sheet = .trash })
                 .navigationTitle("The Human Trail")
@@ -282,7 +283,7 @@ struct JournalView: View {
                     .transition(.opacity)
             } else {
                 JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
-                            theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads },
+                            theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { showThreads() },
                             deleteNote: requestDeletion, showSuggestions: { sheet = .suggestions }, shelf: shelf,
                             archiveNote: { journal.setArchived($0, archived: $1) })
             }
@@ -312,7 +313,7 @@ struct JournalView: View {
             Text("\(noteToDelete?.threadTitle ?? "This note") can be restored from Trash for 30 days. Its pages, images and ink will be kept. Trash syncs when iCloud sync is enabled.")
         }
         .focusedSceneValue(\.journalActions, journal.isReady ? JournalWindowActions(
-            newNote: newNote, showThreads: { sheet = .threads }, showStorage: { sheet = .storage },
+            newNote: newNote, showThreads: { showThreads() }, showStorage: { sheet = .storage },
             showSuggestions: { sheet = .suggestions }) : nil)
         .onDisappear { journal.flushPendingChanges() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { journal.flushPendingChanges() } }
@@ -351,7 +352,7 @@ struct JournalView: View {
         #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Red Threads", systemImage: "point.3.connected.trianglepath.dotted") { sheet = .threads }
+                Button("Red Threads", systemImage: "point.3.connected.trianglepath.dotted") { showThreads() }
                     .labelStyle(.iconOnly).help("Link notes and review AI connections").disabled(!journal.isReady)
             }
             ToolbarItem(placement: .primaryAction) {
@@ -390,18 +391,15 @@ struct JournalView: View {
                     selected = id
                 }
             case .threads:
-                ThreadBoard(journal: journal, chatGPT: chatGPT, automaticGrouping: $autoGrouping,
-                            theme: theme, initialEntryID: selected) { id in
-                    scope = .all
-                    shelf = journal.entries.first { $0.id == id }?.isArchived == true ? .archive : .active
-                    search = ""
-                    selected = id
-                }
+                threadBoard
                 #if os(macOS)
                 .frame(minWidth: 800, idealWidth: 1360, minHeight: 600, idealHeight: 900)
                 #endif
             }
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showingThreadBoard) { threadBoard }
+        #endif
         .alert(item: $pendingSuggestion) { pending in
             Alert(title: Text("Move to \(pending.suggestion.name)?"), message: Text(pending.suggestion.reason),
                   primaryButton: .default(Text("Apply Group")) { apply(pending) }, secondaryButton: .cancel())
@@ -451,6 +449,24 @@ struct JournalView: View {
         search = ""
         groupingMessage = nil
     }
+    private func showThreads() {
+        #if os(iOS)
+        showingThreadBoard = true
+        #else
+        sheet = .threads
+        #endif
+    }
+
+    private var threadBoard: some View {
+        ThreadBoard(journal: journal, chatGPT: chatGPT, automaticGrouping: $autoGrouping,
+                    theme: theme, initialEntryID: selected) { id in
+            scope = .all
+            shelf = journal.entries.first { $0.id == id }?.isArchived == true ? .archive : .active
+            search = ""
+            selected = id
+        }
+    }
+
     private func startWriting() {
         if let blank = journal.entries.first(where: { scope.includes($0) && !$0.isArchived && $0.isBlank && journal.isContentLoaded($0.id) }) {
             shelf = .active
@@ -636,11 +652,21 @@ struct EntryView: View {
         _inputMode = State(initialValue: initialInputMode ?? .read)
     }
 
+    @Environment(\.displayScale) private var displayScale
+
+    private var expandsPaperToFill: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             editorToolbar
             GeometryReader { proxy in
-                let scale = max(0.001, min(1, proxy.size.width / TrailLayout.pageWidth))
+                let scale = EditorPaperViewport.scale(width: proxy.size.width, expandsToFill: expandsPaperToFill)
                 let paperHeight = TrailLayout.fixedSheetHeight
                 let sheet = activeSheet
                 ScrollViewReader { scroll in
@@ -648,9 +674,10 @@ struct EntryView: View {
                 VStack(spacing: TrailLayout.sectionSpacing) {
                 ZStack(alignment: .topLeading) {
                     JournalPaper(theme: theme)
-                    sheetContents(sheet)
+                    sheetContents(sheet, renderScale: max(2, displayScale * scale))
 
                 }
+                .animation(nil, value: inputMode)
                 .frame(width: TrailLayout.pageWidth, height: paperHeight)
                 .coordinateSpace(name: "journal-page")
                 .clipShape(RoundedRectangle(cornerRadius: TrailLayout.paperCornerRadius))
@@ -825,18 +852,18 @@ struct EntryView: View {
         entry.updatePage(page)
     }
 
-    @ViewBuilder private func sheetText(_ sheet: JournalPageSlice) -> some View {
+    @ViewBuilder private func sheetText(_ sheet: JournalPageSlice, renderScale: CGFloat) -> some View {
         if inputMode == .type && !arrangingImages {
             JournalTypingView(text: pageBinding.bodyText, roles: pageBinding.bodyParagraphStyles,
                               role: Binding(get: { paragraphRole }, set: { if currentPageID == sheet.sourcePage.id { paragraphRole = $0 } }),
-                              images: activePage.images, save: save, pageOffset: sheet.sourceOffset,
+                              images: activePage.images, renderScale: renderScale, save: save, pageOffset: sheet.sourceOffset,
                               selectionChanged: { if currentPageID == sheet.sourcePage.id { selectedSheetIndex = $0 } },
                               onEdit: { updateTypedPage($0, $1, sourceID: sheet.sourcePage.id) })
                 .frame(width: JournalTypography.textWidth, height: TrailLayout.pageContentHeight)
                 .clipped().offset(x: TrailLayout.textLeading, y: TrailLayout.pageContentTop)
         } else {
             JournalTypedContent(text: activePage.bodyText, roles: activePage.bodyParagraphStyles, images: activePage.images,
-                                pageHeight: TrailLayout.fixedSheetHeight, pageOffset: sheet.sourceOffset, raster: pageMetrics.raster)
+                                pageHeight: TrailLayout.fixedSheetHeight, pageOffset: sheet.sourceOffset, raster: pageMetrics.raster, renderScale: renderScale)
                 .equatable()
         }
     }
@@ -859,10 +886,10 @@ struct EntryView: View {
         #endif
     }
 
-    private func sheetContents(_ sheet: JournalPageSlice) -> some View {
+    private func sheetContents(_ sheet: JournalPageSlice, renderScale: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(visibleImages(on: sheet)) { image in placedImage(image, on: sheet) }
-            sheetText(sheet)
+            sheetText(sheet, renderScale: renderScale)
             sheetInk(sheet)
         }
         .frame(width: TrailLayout.pageWidth, height: TrailLayout.fixedSheetHeight, alignment: .topLeading)
@@ -946,144 +973,164 @@ struct EntryView: View {
     }
 
     private var editorToolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            toolbarRow(compact: false).fixedSize(horizontal: true, vertical: false)
-            toolbarRow(compact: true).fixedSize(horizontal: true, vertical: false)
-            toolbarRow(compact: true, simplified: true)
+        GeometryReader { proxy in
+            let layout = EditorToolbarLayout(availableWidth: proxy.size.width - 2 * TrailLayout.toolbarHorizontalPadding)
+            toolbarRow(layout: layout)
+                .font(TrailTypography.toolbar)
+                .buttonStyle(.borderless)
+                .padding(.horizontal, TrailLayout.toolbarHorizontalPadding)
+                .padding(.vertical, TrailLayout.toolbarVerticalPadding)
+                .trailEditorGlass()
         }
-        .animation(reduceMotion ? nil : TrailMotion.settle, value: inputMode)
-        .font(TrailTypography.toolbar)
-        .buttonStyle(.borderless)
-        .frame(maxWidth: TrailLayout.editorToolbarMaxWidth, minHeight: TrailLayout.toolbarHeight, maxHeight: TrailLayout.toolbarHeight)
-        .padding(.horizontal, TrailLayout.toolbarHorizontalPadding).padding(.vertical, TrailLayout.toolbarVerticalPadding)
-        .trailEditorGlass()
+        .frame(maxWidth: TrailLayout.editorToolbarMaxWidth)
+        .frame(height: TrailLayout.toolbarHeight + 2 * TrailLayout.toolbarVerticalPadding)
         .padding(.horizontal, TrailLayout.pageViewportPadding)
         .padding(.top, TrailLayout.pageViewportPadding)
         .padding(.bottom, TrailLayout.toolbarVerticalPadding)
         .frame(maxWidth: .infinity)
     }
 
-    private func toolbarRow(compact: Bool, simplified: Bool = false) -> some View {
-        HStack(spacing: compact ? TrailLayout.compactToolbarSpacing : TrailLayout.toolbarSpacing) {
+    private func toolbarRow(layout: EditorToolbarLayout) -> some View {
+        HStack(spacing: layout.spacing) {
             Button { showingDetails.toggle() } label: {
-                if compact {
-                    Image(systemName: "doc.text").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
-                } else {
-                    Label(entry.title.isEmpty ? "Untitled note" : entry.title, systemImage: "doc.text")
-                        .lineLimit(1).frame(maxWidth: TrailLayout.editorTitleWidth).padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.toolbarHeight)
+                VStack(spacing: 0) {
+                    Image(systemName: "doc.text")
+                    if !layout.separatePages {
+                        Text("\(currentPageNumber)/\(sheets.count)").font(TrailTypography.caption)
+                    }
                 }
+                .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
             }
             .help(inputMode.editsPage ? "Edit title, question and group" : "View note details")
             .accessibilityLabel("Note Details")
             .popover(isPresented: $showingDetails, arrowEdge: .top) { noteDetails }
 
-            pageMenu(compact: compact)
-            Divider().frame(height: 20).padding(.horizontal, compact ? 0 : 2)
-            if compact {
-                Menu {
-                    Picker("Page mode", selection: $inputMode) {
-                        ForEach(JournalInputMode.allCases, id: \.self) { mode in
-                            Label(mode.rawValue, systemImage: mode.icon).tag(mode)
-                        }
-                    }
-                } label: {
-                    if inputMode == .read {
-                        Label("Read", systemImage: inputMode.icon)
-                            .padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.touchTarget)
-                    } else {
-                        Image(systemName: inputMode.icon)
-                            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                            .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
-                    }
-                }
-                .help("Read without editing, write with ink, or type text")
-                .accessibilityLabel("Page Mode: \(inputMode.rawValue)")
-            } else {
-                Picker("Page mode", selection: $inputMode) {
-                    ForEach(JournalInputMode.allCases, id: \.self) { mode in
-                        Label(mode.rawValue, systemImage: mode.icon).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented).labelsHidden()
-                .frame(width: TrailLayout.inputModePickerWidth)
-                .accessibilityLabel("Page mode").accessibilityValue(inputMode.rawValue)
-                .help("Read without editing, write with ink, or type text")
+            if layout.separatePages { pageMenu(compact: !layout.labelledTools) }
+            modePicker(labelled: layout.labelledModes)
+
+            if layout.directContextTool {
+                contextTool(compact: !layout.labelledTools)
+                    .frame(width: layout.labelledTools ? TrailLayout.editorContextToolWidth : TrailLayout.touchTarget)
+                    .opacity(inputMode.editsPage ? 1 : 0)
+                    .allowsHitTesting(inputMode.editsPage)
+                    .disabled(!inputMode.editsPage)
+                    .accessibilityHidden(!inputMode.editsPage)
+                    .animation(reduceMotion ? nil : TrailMotion.modeSelection, value: inputMode.editsPage)
             }
-
-            if inputMode.editsPage {
-                if arrangingImages {
-                    Button {
-                        arrangingImages = false
-                        selectedImage = nil
-                        TrailFeedback.completedAction()
-                    } label: { toolbarLabel("Done", icon: "checkmark", compact: compact) }
-                    .help("Finish arranging images")
-                    .accessibilityLabel("Done Arranging Images")
-                } else if inputMode == .type {
-                    Menu {
-                        Picker("Text style", selection: Binding(get: { paragraphRole }, set: {
-                            if paragraphRole != $0 { TrailFeedback.changedSelection() }
-                            paragraphRole = $0
-                        })) {
-                            ForEach(JournalParagraphRole.allCases, id: \.self) { role in
-                                Text(role.label).tag(role)
-                            }
-                        }
-                    } label: {
-                        toolbarLabel(paragraphRole.rawValue.capitalized, icon: "textformat", compact: compact)
-                    }
-                    .help("Paragraph style · fixed default sizes")
-                    .accessibilityLabel("Text Style: \(paragraphRole.label)")
-                } else {
-                    Button { showingInkSettings.toggle() } label: {
-                        toolbarLabel("\(writing.style.title) · \(Int(writing.width))", icon: writing.style.icon, compact: compact)
-                            .foregroundStyle(writing.style == .eraser ? theme.accent : writing.color.color)
-                    }
-                    .help("Writing tool, eraser, ink color and size")
-                    .accessibilityLabel("Writing Tools: \(writing.style.title)")
-                    .popover(isPresented: $showingInkSettings, arrowEdge: .top) { inkSettings }
+            if layout.directImageTools {
+                Menu { imageMenuActions } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: !layout.labelledTools) }
+                    .frame(width: layout.labelledTools ? TrailLayout.editorImageToolWidth : TrailLayout.touchTarget)
+                    .menuIndicator(.hidden)
+                    .help("Add, paste or arrange images").accessibilityLabel("Add Image")
+                    .opacity(inputMode.editsPage ? 1 : 0).allowsHitTesting(inputMode.editsPage)
+                    .disabled(!inputMode.editsPage)
+                    .accessibilityHidden(!inputMode.editsPage)
+                Button { undoInk += 1 } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
                 }
-
-                if simplified {
-                    Menu {
+                .disabled(arrangingImages || !inputMode.editsPage).help("Undo drawing or erasing").accessibilityLabel("Undo Ink Change")
+                .opacity(inputMode.editsPage ? 1 : 0).allowsHitTesting(inputMode.editsPage)
+                .accessibilityHidden(!inputMode.editsPage)
+            }
+            Spacer(minLength: 0)
+            Menu {
+                if !layout.separatePages { pageMenu(compact: false); Divider() }
+                if inputMode.editsPage {
+                    if !layout.directContextTool {
+                        if inputMode == .type { paragraphStylePicker }
+                        else { Button("Writing Tools…", systemImage: writing.style.icon) { showingInkSettings = true } }
+                        Divider()
+                    }
+                    if !layout.directImageTools {
                         imageMenuActions
                         Divider()
-                        Button("Undo Ink Change", systemImage: "arrow.uturn.backward") { undoInk += 1 }
-                            .disabled(arrangingImages)
+                        Button("Undo Ink Change", systemImage: "arrow.uturn.backward") { undoInk += 1 }.disabled(arrangingImages)
                         Divider()
-                        morePageActions(includeImageRemoval: false)
-                    } label: {
-                        Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
                     }
-                    .help("Images, Undo and more page actions").accessibilityLabel("More Page Actions")
+                    morePageActions(includeImageRemoval: layout.directImageTools)
                 } else {
-                    Menu { imageMenuActions } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
-                        .help("Add, paste or arrange images").accessibilityLabel("Add Image")
-                    Button { undoInk += 1 } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
-                    }
-                    .disabled(arrangingImages).help("Undo drawing or erasing").accessibilityLabel("Undo Ink Change")
-                    if !compact {
-                        Menu { morePageActions() } label: {
-                            Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
-                        }
-                        .help("More page actions").accessibilityLabel("More Page Actions")
-                    }
+                    Button("Note Details", systemImage: "doc.text") { showingDetails = true }
+                    Button("Edit Note", systemImage: "pencil") { inputMode = .write }
+                    Divider()
+                    DeleteNoteButton(action: deleteNote)
                 }
-            }
+            } label: { Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget) }
+            .menuIndicator(.hidden)
+            .help("Pages and more actions").accessibilityLabel("More Page Actions")
+            .popover(isPresented: Binding(get: { showingInkSettings && !layout.directContextTool }, set: { showingInkSettings = $0 }), arrowEdge: .top) { inkSettings }
 
-            if compact { Spacer(minLength: 0) }
             Button(action: newNote) {
-                Label("New", systemImage: "plus")
-                    .labelStyle(EditorNewNoteLabelStyle(compact: compact))
+                Label("New", systemImage: "plus").foregroundStyle(TrailPalette.onAccent).labelStyle(EditorNewNoteLabelStyle(compact: !layout.labelledTools))
             }
-            .buttonBorderShape(.capsule)
-            .trailEditorPrimaryAction()
-            .tint(theme.accent)
+            .buttonBorderShape(.capsule).trailEditorPrimaryAction().tint(theme.accent)
             .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
-            .help("Create a new note")
-            .accessibilityLabel("New Note")
+            .help("Create a new note").accessibilityLabel("New Note").accessibilityIdentifier("journal-new-note")
+        }
+        .frame(height: TrailLayout.toolbarHeight)
+    }
+
+    private func modePicker(labelled: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(JournalInputMode.allCases, id: \.self) { mode in
+                Button {
+                    withTransaction(Transaction(animation: nil)) { inputMode = mode }
+                } label: {
+                    HStack(spacing: TrailLayout.modeLabelSpacing) {
+                        Image(systemName: mode.icon)
+                        if labelled { Text(mode.rawValue) }
+                    }
+                    .frame(minWidth: TrailLayout.touchTarget, maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
+                    .contentShape(Rectangle())
+                    .foregroundStyle(inputMode == mode ? theme.accent : TrailTheme.mutedInk)
+                    .background {
+                        Capsule().fill(theme.accent.opacity(inputMode == mode ? TrailPalette.selectionOpacity : 0))
+                            .padding(.vertical, TrailLayout.modePickerInset)
+                    }
+                    .contentTransition(.identity)
+                }
+                .buttonStyle(.plain)
+                .help(mode.rawValue)
+                .accessibilityLabel(mode.rawValue)
+                .accessibilityIdentifier("journal-mode-\(mode.rawValue.lowercased())")
+                .accessibilityAddTraits(inputMode == mode ? .isSelected : [])
+                .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
+            }
+        }
+        .padding(.horizontal, TrailLayout.modePickerInset)
+        .frame(width: labelled ? TrailLayout.inputModePickerWidth : TrailLayout.compactModePickerWidth, height: TrailLayout.touchTarget)
+        .background(theme.paper.opacity(TrailPalette.sidebarPaperOpacity), in: Capsule())
+        .overlay { Capsule().strokeBorder(TrailTheme.ink.opacity(TrailPalette.controlBorderOpacity), lineWidth: TrailLayout.controlBorderWidth) }
+        .animation(reduceMotion ? nil : TrailMotion.modeSelection, value: inputMode)
+        .accessibilityElement(children: .contain).accessibilityLabel("Page mode").accessibilityValue(inputMode.rawValue)
+    }
+
+    @ViewBuilder private func contextTool(compact: Bool) -> some View {
+        if arrangingImages {
+            Button {
+                arrangingImages = false; selectedImage = nil; TrailFeedback.completedAction()
+            } label: { toolbarLabel("Done", icon: "checkmark", compact: compact) }
+            .help("Finish arranging images").accessibilityLabel("Done Arranging Images")
+        } else if inputMode == .type {
+            Menu { paragraphStylePicker } label: { toolbarLabel(paragraphRole.rawValue.capitalized, icon: "textformat", compact: compact) }
+                .menuIndicator(.hidden)
+                .help("Paragraph style · fixed default sizes").accessibilityLabel("Text Style: \(paragraphRole.label)")
+        } else {
+            Button { showingInkSettings.toggle() } label: {
+                toolbarLabel("\(writing.style.title) · \(Int(writing.width))", icon: writing.style.icon, compact: compact)
+                    .foregroundStyle(writing.style == .eraser ? theme.accent : writing.color.color)
+            }
+            .help("Writing tool, eraser, ink color and size").accessibilityLabel("Writing Tools: \(writing.style.title)")
+            .popover(isPresented: Binding(get: { showingInkSettings && inputMode == .write }, set: { showingInkSettings = $0 }), arrowEdge: .top) { inkSettings }
+        }
+    }
+
+    private var paragraphStylePicker: some View {
+        Picker("Text style", selection: Binding(get: { paragraphRole }, set: {
+            if paragraphRole != $0 { TrailFeedback.changedSelection() }
+            paragraphRole = $0
+        })) {
+            ForEach(JournalParagraphRole.allCases, id: \.self) { Text($0.label).tag($0) }
         }
     }
 

@@ -208,6 +208,12 @@ import SwiftUI
             precondition(raster.image(text: "A thought", roles: [.body], images: [photo], height: 700) == initial,
                          "Switching input modes without edits must reuse the rendered text")
         }
+        let resizedRaster = JournalTextRaster()
+        let normal = resizedRaster.image(text: "A thought", roles: [.body], images: [photo], height: 700)
+        let enlarged = resizedRaster.image(text: "A thought", roles: [.body], images: [photo], height: 700, renderScale: 4)
+        precondition(enlarged != normal, "Enlarging iPad paper must replace a lower-resolution text raster")
+        precondition(resizedRaster.image(text: "A thought", roles: [.body], images: [photo], height: 700, renderScale: 4) == enlarged,
+                     "Mode changes on an enlarged page must reuse its sharp text raster")
         photo.data = Data([1, 2, 3])
         precondition(raster.image(text: "A thought", roles: [.body], images: [photo], height: 700) == initial)
         photo.y += 32
