@@ -105,17 +105,7 @@ struct JournalLibrary: View {
                     shelfPicker
                     searchField
                     collectionMenu
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: TrailLayout.controlGap) {
-                            exploreMenu
-                            settingsMenu
-                        }.fixedSize(horizontal: true, vertical: false)
-                        VStack(spacing: TrailLayout.libraryControlSpacing) {
-                            exploreMenu
-                            settingsMenu
-                        }
-                    }.fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity)
+
                 }
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -311,43 +301,7 @@ struct JournalLibrary: View {
         .accessibilityIdentifier("library-collection")
     }
 
-    private var exploreMenu: some View {
-        Menu {
-            Button("Suggestions", systemImage: "sparkles", action: showSuggestions)
-            Button(action: showThreads) {
-                Label(suggestedCount > 0 ? "Red Threads · \(suggestedCount) to review" : "Red Threads",
-                      systemImage: "point.3.connected.trianglepath.dotted")
-            }
-        } label: {
-            Label("Explore", systemImage: "point.3.connected.trianglepath.dotted")
-                .labelStyle(.titleAndIcon)
-                .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).font(TrailTypography.action)
-        .accessibilityLabel("Explore: Suggestions and Red Threads")
-        .disabled(!journal.isReady)
-    }
 
-    private var settingsMenu: some View {
-        Menu {
-            Button("AI Connections", systemImage: "person.crop.circle.badge.checkmark", action: showChatGPT)
-            Button("Storage & Privacy", systemImage: "lock.icloud", action: showStorage)
-            Divider()
-            Picker("Appearance", selection: Binding(get: { theme }, set: chooseTheme)) {
-                ForEach(TrailTheme.allCases, id: \.self) { value in
-                    Label(value.title, systemImage: value.icon).tag(value)
-                }
-            }
-        } label: {
-            Label("Settings", systemImage: "gearshape")
-                .labelStyle(.titleAndIcon)
-                .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).font(TrailTypography.action)
-        .accessibilityLabel("Settings: AI Connections, Storage & Privacy, Appearance")
-    }
 }
 
 private struct JournalLibraryRow: View {
@@ -413,7 +367,7 @@ struct JournalHome: View {
         GeometryReader { proxy in
             let columns = JournalHomeLayout.usesColumns(width: proxy.size.width, accessibilityText: dynamicTypeSize.isAccessibilitySize)
             ScrollView {
-                VStack(alignment: .leading, spacing: TrailLayout.homeSectionSpacing) {
+                VStack(alignment: .leading, spacing: homeSectionSpacing) {
                     homeHeading
                     if columns {
                         HStack(alignment: .top, spacing: TrailLayout.homeColumnSpacing) {
@@ -433,19 +387,25 @@ struct JournalHome: View {
         .foregroundStyle(TrailTheme.ink).background { TrailSurface(theme: theme).ignoresSafeArea() }
     }
 
+    private var homeSectionSpacing: CGFloat {
+        notes.isEmpty ? TrailLayout.homeSectionSpacing : TrailLayout.homePopulatedSectionSpacing
+    }
+
     private var homeHeading: some View {
-        VStack(alignment: .leading, spacing: TrailLayout.homeSectionSpacing) {
+        VStack(alignment: .leading, spacing: homeSectionSpacing) {
             HStack(spacing: TrailLayout.homeRowSpacing) {
-                TrailMark().frame(width: TrailLayout.homeMarkSize, height: TrailLayout.homeMarkSize).accessibilityHidden(true)
+                TrailMark().frame(width: notes.isEmpty ? TrailLayout.homeMarkSize : TrailLayout.homeCompactMarkSize,
+                                  height: notes.isEmpty ? TrailLayout.homeMarkSize : TrailLayout.homeCompactMarkSize).accessibilityHidden(true)
                 FolioLabel(title: "THE HUMAN TRAIL", color: theme.accent)
             }
             VStack(alignment: .leading, spacing: TrailLayout.homeHeaderSpacing) {
                 VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
-                    Text(scope == .all ? shelf.homeTitle : scope.title(groups: groups)).font(TrailTypography.hero)
-                        .tracking(TrailLayout.homeTitleTracking).fixedSize(horizontal: false, vertical: true)
+                    Text(scope == .all ? shelf.homeTitle : scope.title(groups: groups))
+                        .font(notes.isEmpty ? TrailTypography.hero : TrailTypography.fieldTitle)
+                        .tracking(notes.isEmpty ? TrailLayout.homeTitleTracking : 0).fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     Text(shelf == .archive ? "Earlier observations, ready to revisit. Archived notes stay available offline." : "A place to notice, reflect, and follow the connections.")
-                        .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk)
+                        .font(notes.isEmpty ? TrailTypography.body : TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ViewThatFits(in: .horizontal) {

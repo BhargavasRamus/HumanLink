@@ -280,7 +280,12 @@ struct JournalView: View {
                            showStorage: { sheet = .storage }, deleteNote: requestDeletion,
                            showSuggestions: { sheet = .suggestions }, shelf: $shelf,
                            showTrash: { sheet = .trash }, chooseTheme: { theme = $0 })
+                #if os(iOS)
+                .navigationTitle("Journal")
+                .navigationBarTitleDisplayMode(.inline)
+                #else
                 .navigationTitle("The Human Trail")
+                #endif
                 #if os(iOS)
                 .toolbar {
                     if horizontalSizeClass == .compact {
@@ -791,16 +796,7 @@ struct EntryView: View {
                 .frame(width: TrailLayout.pageWidth * scale, height: paperHeight * scale, alignment: .topLeading)
                 .frame(maxWidth: .infinity)
                 .id("journal-sheet-top")
-                    HStack {
-                        Button("Previous", systemImage: "chevron.left") { navigateSheet(currentPageNumber - 2) }
-                            .disabled(currentPageNumber == 1)
-                        Button("Next", systemImage: "chevron.right") { navigateSheet(currentPageNumber) }
-                            .disabled(currentPageNumber == sheets.count)
-                        Button("Add Page", systemImage: "doc.badge.plus", action: addPage)
-                            .disabled(entry.pageIDs.count >= JournalNotePage.maximumPages)
-                    }
-                    .buttonStyle(.bordered).tint(theme.accent).font(TrailTypography.action)
-                    .frame(minHeight: TrailLayout.touchTarget)
+
                 }
                 }
                 .id(currentPageID)
@@ -819,6 +815,7 @@ struct EntryView: View {
                         .allowsHitTesting(false)
                 }
             }
+            pageFooter
         }
         .overlay(alignment: .bottom) {
             if let imageIssue {
@@ -921,6 +918,54 @@ struct EntryView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Text on the visible sheet will be removed. Later text may move forward. Images and ink stay in place.") }
+    }
+
+    private var pageFooter: some View {
+        ViewThatFits(in: .horizontal) {
+            pageFooterRow(labelled: true).fixedSize(horizontal: true, vertical: false)
+            pageFooterRow(labelled: false)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: TrailLayout.editorToolbarMaxWidth)
+        .padding(.horizontal, TrailLayout.pageViewportPadding)
+        .padding(.bottom, TrailLayout.toolbarVerticalPadding)
+        .font(TrailTypography.action)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Page navigation")
+    }
+
+    private func pageFooterRow(labelled: Bool) -> some View {
+        HStack(spacing: TrailLayout.compactToolbarSpacing) {
+            Button { navigateSheet(currentPageNumber - 2) } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+            }
+            .disabled(currentPageNumber == 1)
+            .accessibilityLabel("Previous Page")
+            .accessibilityIdentifier("journal-previous-page")
+            Text("Page \(currentPageNumber) of \(sheets.count)")
+                .font(TrailTypography.caption).monospacedDigit()
+                .foregroundStyle(TrailTheme.mutedInk)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("journal-page-count")
+            Button { navigateSheet(currentPageNumber) } label: {
+                Image(systemName: "chevron.right")
+                    .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+            }
+            .disabled(currentPageNumber == sheets.count)
+            .accessibilityLabel("Next Page")
+            .accessibilityIdentifier("journal-next-page")
+            Spacer(minLength: TrailLayout.controlGap)
+            Button(action: addPage) {
+                Label("Add Page", systemImage: "doc.badge.plus")
+                    .labelStyle(EditorNewNoteLabelStyle(compact: !labelled))
+                    .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
+            }
+            .disabled(entry.pageIDs.count >= JournalNotePage.maximumPages)
+            .accessibilityLabel("Add Page")
+            .accessibilityIdentifier("journal-add-page")
+        }
+        .buttonStyle(.borderless).foregroundStyle(theme.accent)
     }
 
     private func visibleImages(on sheet: JournalPageSlice) -> [JournalImage] {
@@ -1067,12 +1112,15 @@ struct EntryView: View {
     private var editorToolbar: some View {
         GeometryReader { proxy in
             let layout = EditorToolbarLayout(availableWidth: proxy.size.width - 2 * TrailLayout.toolbarHorizontalPadding)
+            let capsuleWidth = min(proxy.size.width, layout.capsuleWidth)
             toolbarRow(layout: layout)
+                .frame(width: max(0, capsuleWidth - 2 * TrailLayout.toolbarHorizontalPadding))
                 .font(TrailTypography.toolbar)
                 .buttonStyle(.borderless)
                 .padding(.horizontal, TrailLayout.toolbarHorizontalPadding)
                 .padding(.vertical, TrailLayout.toolbarVerticalPadding)
                 .trailEditorGlass()
+                .frame(maxWidth: .infinity, alignment: .center)
         }
         .frame(maxWidth: TrailLayout.editorToolbarMaxWidth)
         .frame(height: TrailLayout.toolbarHeight + 2 * TrailLayout.toolbarVerticalPadding)
@@ -1085,13 +1133,8 @@ struct EntryView: View {
     private func toolbarRow(layout: EditorToolbarLayout) -> some View {
         HStack(spacing: layout.spacing) {
             Button { showingDetails.toggle() } label: {
-                VStack(spacing: 0) {
-                    Image(systemName: "doc.text")
-                    if !layout.separatePages {
-                        Text("\(currentPageNumber)/\(sheets.count)").font(TrailTypography.caption)
-                    }
-                }
-                .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                Image(systemName: "doc.text")
+                    .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
             }
             .help(inputMode.editsPage ? "Edit title, question and group" : "View note details")
             .accessibilityLabel("Note Details")
@@ -1171,8 +1214,8 @@ struct EntryView: View {
                     withTransaction(Transaction(animation: nil)) { inputMode = mode }
                 } label: {
                     HStack(spacing: TrailLayout.modeLabelSpacing) {
-                        Image(systemName: mode.icon)
-                        if labelled { Text(mode.rawValue) }
+                        if labelled { Image(systemName: mode.icon) }
+                        Text(mode.rawValue)
                     }
                     .frame(minWidth: TrailLayout.touchTarget, maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
                     .contentShape(Rectangle())
@@ -1285,7 +1328,7 @@ struct EntryView: View {
                     Text("Note details").font(TrailTypography.headline)
                     Spacer()
                     Button { showingDetails = false } label: {
-                        Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+                        Text("Done").frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget).contentShape(Rectangle())
                     }.buttonStyle(.plain).help("Close note details").accessibilityLabel("Close note details")
                 }
                 if inputMode.editsPage {
@@ -1327,18 +1370,19 @@ struct EntryView: View {
                     .disabled(grouping || (entry.title + entry.question + entry.allBodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     #endif
                     Divider()
-                    Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
-                        showingDetails = false
-                        confirmErase = true
-                    }.disabled(arrangingImages)
-                    Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
-                        showingDetails = false
-                        confirmClearText = true
-                    }.disabled(activePage.bodyText.isEmpty)
-                    DeleteNoteButton {
-                        showingDetails = false
-                        deleteNote()
+                    DisclosureGroup("Page actions") {
+                        VStack(alignment: .leading, spacing: TrailLayout.libraryControlSpacing) {
+                            Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
+                                showingDetails = false
+                                confirmErase = true
+                            }.disabled(arrangingImages)
+                            Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
+                                showingDetails = false
+                                confirmClearText = true
+                            }.disabled(activePage.bodyText.isEmpty)
+                        }
                     }
+                    .frame(minHeight: TrailLayout.touchTarget)
                 } else {
                     Text(entry.threadTitle).font(TrailTypography.fieldTitle).textSelection(.enabled)
                     if !entry.question.isEmpty {
@@ -1361,6 +1405,11 @@ struct EntryView: View {
                     TrailFeedback.completedAction()
                 }
                 .frame(minHeight: TrailLayout.touchTarget)
+                Divider()
+                DeleteNoteButton {
+                    showingDetails = false
+                    deleteNote()
+                }
             }
         }
         .trailPrivacyShield(theme: theme)
@@ -1381,7 +1430,7 @@ struct EntryView: View {
                     Text("Writing tools").font(TrailTypography.headline)
                     Spacer(minLength: 0)
                     Button { showingInkSettings = false } label: {
-                        Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                        Text("Done").frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
                     }.buttonStyle(.plain).accessibilityLabel("Close writing tools")
                 }
                 Picker("Tool", selection: $writing.style) {
@@ -1496,15 +1545,14 @@ struct PencilLayer: UIViewRepresentable {
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isScrollEnabled = false
-        canvas.isUserInteractionEnabled = allowsDrawing
+        canvas.isUserInteractionEnabled = allowsDrawing && !isReadOnly
         canvas.drawingPolicy = .anyInput
         canvas.tool = appearance.pencilTool
         canvas.drawing = (try? PKDrawing(data: ink)) ?? PKDrawing()
         canvas.pageOrigin = sourceRect.minY
         context.coordinator.appliedInk = ink
         canvas.delegate = context.coordinator
-        context.coordinator.toolPicker.addObserver(canvas)
-        context.coordinator.toolPicker.selectedTool = canvas.tool
+        context.coordinator.configureInput(canvas)
         return canvas
     }
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
@@ -1513,23 +1561,7 @@ struct PencilLayer: UIViewRepresentable {
         if let canvas = canvas as? JournalPageCanvas { canvas.pageOrigin = sourceRect.minY }
         canvas.contentSize = CGSize(width: TrailLayout.pageWidth, height: max(sourceRect.maxY, canvas.drawing.bounds.maxY))
         canvas.setContentOffset(CGPoint(x: 0, y: sourceRect.minY), animated: false)
-        canvas.isUserInteractionEnabled = allowsDrawing
-        if !allowsDrawing, canvas.isFirstResponder { canvas.resignFirstResponder() }
-        if coordinator.appliedAppearance != appearance {
-            canvas.tool = appearance.pencilTool
-            coordinator.toolPicker.selectedTool = canvas.tool
-            coordinator.appliedAppearance = appearance
-        }
-        let toolsVisible = showTools && allowsDrawing
-        if coordinator.showingTools != toolsVisible {
-            coordinator.showingTools = toolsVisible
-            DispatchQueue.main.async {
-                // A mode change can happen before the queued presentation runs.
-                let visible = coordinator.parent.showTools && coordinator.parent.allowsDrawing
-                if visible { canvas.becomeFirstResponder() }
-                coordinator.toolPicker.setVisible(visible, forFirstResponder: canvas)
-            }
-        }
+        coordinator.configureInput(canvas)
         if coordinator.appliedInk != ink {
             coordinator.appliedInk = ink
             canvas.drawing = (try? PKDrawing(data: ink)) ?? PKDrawing()
@@ -1553,8 +1585,10 @@ struct PencilLayer: UIViewRepresentable {
         }
     }
     static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
+        coordinator.isDismantled = true
         coordinator.toolPicker.setVisible(false, forFirstResponder: canvas)
-        coordinator.toolPicker.removeObserver(canvas)
+        if coordinator.observingToolPicker { coordinator.toolPicker.removeObserver(canvas) }
+        coordinator.observingToolPicker = false
     }
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         var parent: PencilLayer
@@ -1563,6 +1597,9 @@ struct PencilLayer: UIViewRepresentable {
         var appliedInk: Data
         let toolPicker = PKToolPicker()
         var showingTools = false
+        var observingToolPicker = false
+        var drawingWasAllowed = false
+        var isDismantled = false
         var appliedAppearance: InkAppearance
         init(_ parent: PencilLayer) {
             self.parent = parent
@@ -1571,6 +1608,59 @@ struct PencilLayer: UIViewRepresentable {
             appliedInk = parent.ink
             appliedAppearance = parent.appearance
         }
+        // The app palette owns hidden-picker input. PencilKit owns visible
+        // picker input, including items that intentionally don't draw ink.
+        func configureInput(_ canvas: PKCanvasView) {
+            let allowsDrawing = parent.allowsDrawing && !parent.isReadOnly
+            let usesNativeTools = parent.showTools && allowsDrawing
+            let returningToApp = observingToolPicker && !usesNativeTools
+            let appearanceChanged = appliedAppearance != parent.appearance
+            let activateCanvas = allowsDrawing && (!drawingWasAllowed || showingTools != usesNativeTools)
+
+            if usesNativeTools {
+                if !observingToolPicker {
+                    toolPicker.selectedTool = parent.appearance.pencilTool
+                    toolPicker.addObserver(canvas)
+                    observingToolPicker = true
+                } else if appearanceChanged {
+                    toolPicker.selectedTool = parent.appearance.pencilTool
+                }
+                // Do not override drawingEnabled here: native navigation and
+                // other non-inking picker items legitimately disable drawing.
+            } else {
+                if observingToolPicker {
+                    toolPicker.setVisible(false, forFirstResponder: canvas)
+                    toolPicker.removeObserver(canvas)
+                    observingToolPicker = false
+                }
+                if appearanceChanged || returningToApp { canvas.tool = parent.appearance.pencilTool }
+                restoreAppInput(canvas, allowsDrawing: allowsDrawing)
+            }
+            appliedAppearance = parent.appearance
+            canvas.isUserInteractionEnabled = allowsDrawing
+            if !allowsDrawing, canvas.isFirstResponder { canvas.resignFirstResponder() }
+
+            let presentationChanged = showingTools != usesNativeTools
+            showingTools = usesNativeTools
+            drawingWasAllowed = allowsDrawing
+            if presentationChanged || activateCanvas {
+                DispatchQueue.main.async { [weak self, weak canvas] in
+                    guard let self, let canvas, !self.isDismantled else { return }
+                    let allowed = self.parent.allowsDrawing && !self.parent.isReadOnly
+                    let visible = self.parent.showTools && allowed
+                    if allowed && canvas.window != nil && (visible || activateCanvas) { canvas.becomeFirstResponder() }
+                    self.toolPicker.setVisible(visible, forFirstResponder: canvas)
+                    if !visible { self.restoreAppInput(canvas, allowsDrawing: allowed) }
+                }
+            }
+        }
+
+        private func restoreAppInput(_ canvas: PKCanvasView, allowsDrawing: Bool) {
+            canvas.drawingPolicy = .anyInput
+            if #available(iOS 18.0, *) { canvas.isDrawingEnabled = allowsDrawing }
+            canvas.drawingGestureRecognizer.isEnabled = allowsDrawing
+        }
+
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !parent.isReadOnly else { return }
             let data = canvasView.drawing.strokes.isEmpty ? Data() : canvasView.drawing.dataRepresentation()

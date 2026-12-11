@@ -204,6 +204,8 @@ enum TrailLayout {
     static let homeSectionSpacing: CGFloat = 30
     static let homeHeaderSpacing: CGFloat = 20
     static let homeMarkSize: CGFloat = 42
+    static let homeCompactMarkSize: CGFloat = 28
+    static let homePopulatedSectionSpacing: CGFloat = 16
     static let homeRowSpacing: CGFloat = 14
     static let homeRowPadding: CGFloat = 18
     static let homeFolioWidth: CGFloat = 24
@@ -269,6 +271,8 @@ enum TrailLayout {
     static let sectionSpacing: CGFloat = 16
     static let fieldSpacing: CGFloat = 14
     static let editorToolbarMaxWidth: CGFloat = 940
+    static let wideToolbarCapsuleWidth: CGFloat = 880
+    static let standardToolbarCapsuleWidth: CGFloat = 680
     static let editorTitleWidth: CGFloat = 160
     static let inputModePickerWidth: CGFloat = 216
     static let compactModePickerWidth: CGFloat = 136
@@ -332,6 +336,16 @@ enum EditorToolbarLayout {
     var directImageTools: Bool { labelledModes }
     var labelledTools: Bool { self == .wide }
     var spacing: CGFloat { self == .wide ? TrailLayout.toolbarSpacing : TrailLayout.compactToolbarSpacing }
+    var capsuleWidth: CGFloat {
+        switch self {
+        case .wide: TrailLayout.wideToolbarCapsuleWidth
+        case .standard: TrailLayout.standardToolbarCapsuleWidth
+        case .compact:
+            TrailLayout.compactModePickerWidth + 4 * TrailLayout.touchTarget + 4 * spacing + 2 * TrailLayout.toolbarHorizontalPadding
+        case .minimal:
+            TrailLayout.compactModePickerWidth + 3 * TrailLayout.touchTarget + 3 * spacing + 2 * TrailLayout.toolbarHorizontalPadding
+        }
+    }
 }
 
 enum EditorPaperViewport {

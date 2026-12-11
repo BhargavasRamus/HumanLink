@@ -132,7 +132,7 @@ struct ThreadBoard: View {
                     storyButton(compact: true)
                     boardMoreMenu(includeAI: true)
                 }
-            }
+            }.fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: TrailLayout.fieldSpacing) {
                     legends
@@ -177,11 +177,16 @@ struct ThreadBoard: View {
                 ForEach(journal.groups) { Text($0.name).tag(Optional($0.id)) }
             }
         } label: {
-            Label(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "All Thoughts",
-                  systemImage: "rectangle.stack")
-                .font(TrailTypography.headline).lineLimit(1)
-                .frame(maxWidth: TrailLayout.boardCollectionMaxWidth, minHeight: TrailLayout.touchTarget, alignment: .leading)
+            HStack(spacing: TrailLayout.boardHeaderSpacing) {
+                Label(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "All Thoughts",
+                      systemImage: "rectangle.stack")
+                    .labelStyle(.titleAndIcon)
+                    .font(TrailTypography.headline).lineLimit(1)
+                Image(systemName: "chevron.down").font(TrailTypography.caption)
+            }
+            .frame(maxWidth: TrailLayout.boardCollectionMaxWidth, minHeight: TrailLayout.touchTarget, alignment: .leading)
         }
+        .menuIndicator(.hidden)
         .accessibilityLabel("Choose a story collection")
         .accessibilityValue(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "All Thoughts")
     }

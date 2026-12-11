@@ -65,17 +65,18 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 
 | Element | Position / dimension | Behavior |
 | --- | --- | --- |
-| Editor toolbar | Floating above the page; 44 pt row with 4 pt vertical padding; up to 940 pt wide | One capsule with native Liquid Glass on macOS/iOS 26+, regular material on earlier systems; never stack settings above the page |
+| Editor toolbar | Centered above the page; 44 pt row with 4 pt vertical padding; standard capsule up to 680 pt, wide up to 880 pt | Size the capsule to its density within the 940 pt container. Native Liquid Glass on macOS/iOS 26+, regular material earlier; never stack settings above the page |
 | Toolbar side padding | 8 pt | Shared on both sides |
 | Toolbar gaps | 6 pt wide; 2 pt compact | Wide labels collapse to recognizable icons |
 | Compact touch targets | At least 44 x 44 pt | Keep accessible names for icon-only controls |
-| Toolbar order | Note details, pages, Read/Write/Type, editing tools, new note | The three mode buttons keep fixed positions. Read hides and disables editing tools in their reserved slots. Narrow layouts move Pages, Images, Undo and secondary actions into More while retaining 44 pt targets |
-| Note details | Popover anchored to the title/document button | Title, question, group and AI grouping appear only when opened |
+| Toolbar order | Note details, pages, Read/Write/Type, editing tools, new note | The three mode buttons and capsule keep fixed positions and width. Compact modes show short Read/Write/Type text; roomier modes add icons. Read reserves disabled editing slots. Narrow layouts move Pages, Images, Undo and secondary actions into More while retaining 44 pt targets |
+| Note details | Popover anchored to the document button | Title, question and group come first. Archive and Move to Trash stay separate; clearing is disclosed under Page actions. Page counts belong to Pages and the footer |
 | Writing settings | Popover anchored to the pen button | Tool, color and thickness appear only when opened |
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
 | New note | Far right of the editor toolbar | Dedicated native prominent capsule; keeps the 44 pt hit target |
 | Library | Sidebar outside the writing canvas | Opening a note focuses detail below 1000 pt window width; roomier windows retain the user's sidebar preference. Native sidebar/back controls remain available |
 | Page viewport | 12 pt inset | Center the paper horizontally; scroll within a short viewport and navigate overflowing sheets |
+| Page footer | Previous, Page x of y, Next, Add Page; at least 44 pt action targets | Outside the paper scroll viewport so navigation remains reachable in Write. Add Page collapses to a labeled accessible icon on narrow widths |
 | Paper | Fixed 600 × 740 pt sheets | Fit the usable iPad width, including above 100% display scale; Mac stays at up to 100%. Preserve the same paper coordinates. Ivory grain, a soft binding shade and a 3 pt paper corner |
 | Journal cover | 7 pt overhang at the left and bottom; 8 pt corners | Deep brown or forest green; editor only, behind the paper |
 | Desk | Warm linen weave with a 4 pt pitch | Woven highlights stay faint; the paper remains the reading surface |
@@ -98,16 +99,16 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Library sidebar | 240–360 pt, ideal 280 pt | Search, collections, note previews and save status remain outside the writing canvas |
 | Home content | Maximum 960 pt workspace; 560 pt reading column | Latest pages precede Suggestions; two columns from 760 pt available content width, one column for accessibility text |
 | Panels | 12 pt continuous corner, 0.75 pt ink border at 10% opacity | Paper at 72% opacity; faint 10 pt shadow |
-| Home | 28 pt inset, 30 pt section gaps, 18 pt note-row padding | Latest pages share one panel; actions stack on narrow screens |
+| Home | 28 pt inset (16 pt compact), 16 pt populated section gaps, 18 pt note-row padding | Populated homes use the existing 20 pt field-title role and 28 pt brand mark; the empty state keeps its 32 pt hero and 30 pt gaps. Latest pages lead; Suggestions aligns beside them at useful widths |
 | Buttons | 10 pt continuous corner, at least 44 pt high | Filled accent for primary actions; quiet border or hover tint for secondary actions |
 | Sidebar | Paper overlay at 42% opacity | Focused search gets an accent border; selected collection keeps its tinted background |
 | Standard dialogs | 500 pt width, minimum 520 pt height on Mac | Native grouped forms on opaque warm paper; mobile dialogs adapt to the available width |
 | Input areas | 10 pt continuous corner; 0.75 pt ink border, 1.5 pt burgundy focus border | Source and draft editors use the shared paper surface and retain their accessible labels |
 | Multiline action rows | 10 pt vertical inset | Connection summaries wrap; a chevron identifies navigation |
 
-The library uses one scrolling surface for shelf, search, a collection selector, labeled Explore/Settings menus, notes and save/recovery status. Collections stay in the selector regardless of their count. New Note remains in native library chrome. The Mac shelf filter and accessibility-sized mobile shelf filter use a menu; other mobile sizes use segments. Interface actions keep their accessible names and 44 pt touch targets.
+The library uses one scrolling surface for shelf, search, a collection selector, notes, Trash and save/recovery status. Collections stay in the selector regardless of their count. New Note and Journal Actions remain in native library chrome; exploration, settings and export share that labeled menu so utility controls do not displace the note list. The iOS library uses the inline title Journal. The Mac shelf filter and accessibility-sized mobile shelf filter use a menu; other mobile sizes use segments. Interface actions keep their accessible names and 44 pt touch targets.
 
-Note Details and Writing Tools scroll vertically with the scalable body font and full-width 44 pt action targets. Every iPhone and compact-width iPad uses an adaptive sheet with an explicit dismissal action; roomier iPad and Mac layouts use anchored popovers up to 620 pt tall. The native title identifies the selected note; occasional export, exploration and settings actions live in the Note/Journal menu. Red Threads keeps collection, New Thread, Story and More directly reachable on narrow screens; AI requests, provider selection and finding a thought move to More as needed. Essential board commands never require horizontal scrolling.
+Note Details and Writing Tools scroll vertically with the scalable body font, explicit Done actions and full-width 44 pt action targets. Every iPhone and compact-width iPad uses an adaptive sheet with an explicit dismissal action; roomier iPad and Mac layouts use anchored popovers up to 620 pt tall. The native title identifies the selected note; occasional export, exploration and settings actions live in the Note/Journal menu. Red Threads keeps collection, New Thread, Story and More directly reachable on narrow screens; AI requests, provider selection and finding a thought move to More as needed. Essential board commands never require horizontal scrolling.
 
 ## Interaction rules
 
@@ -134,6 +135,7 @@ Storage & Privacy shows the number of full local note copies and an iCloud recov
 - Give the journal its character through warm linen, ivory paper, a restrained cover edge and a soft paper shadow. Keep the red-thread board's cork, pins and relationship colors distinct. Glass belongs to the controls; the writing surface stays opaque.
 - Use familiar SF Symbols with short labels on wide screens, plus tooltips and accessible names. Keep writing, typing, images and new-note actions visually distinct.
 - Highlight only the active input/tool state. Use the selected ink color on the pen control as a preview.
+- The app writing palette owns input while Apple Drawing Tools is hidden: detach the native picker observer, restore the app tool and enable ink only in Write. When Apple Drawing Tools is visible, PencilKit owns its tool selection, including navigation items that intentionally do not draw. Keep the same canvas, drawing and undo history across mode/tool ownership changes.
 - Writing Tools includes Pen, Pencil, Highlighter and Eraser in the existing popover. The eraser cuts only the touched portion of the ink, preserving the remaining stroke sections, and shows a size control in place of ink colors. Use the theme accent for its toolbar icon. Undo restores a complete erasing gesture; erasing leaves text, images and paper ruling intact. Mac shows a size ring while erasing; iPhone/iPad use PencilKit's bitmap eraser. Save and PDF export use the resulting ink, without paper-colored cover strokes.
 - Keep destructive clearing and image removal away from the main writing actions. Clearing ink, clearing typed text and moving a whole note to Trash require confirmation. Move to Trash is available in Note Details, More Page Actions and the library context/swipe actions. Use the destructive red palette color and the trash symbol for Move to Trash. Selected images show a compact trash button while arranging.
 - In Type mode, clicking or tapping an unused ruled row creates empty paragraphs up to that position. Text reflows around image bounds whenever images move, resize or are removed, including in Write mode and PDF export.
