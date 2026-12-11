@@ -99,6 +99,13 @@ final class RuledTextLayout {
         manager.ensureLayout(for: container)
     }
     private(set) var imageRects: [CGRect] = []
+    func update(text: String, roles: [JournalParagraphRole]) {
+        let edit = JournalTypography.edit(from: storage.string, to: text)
+        storage.beginEditing()
+        if let edit { storage.replaceCharacters(in: edit.oldRange, with: edit.replacement) }
+        JournalTypography.applyStyles(to: storage, roles: roles, invalidated: edit?.newRange)
+        storage.endEditing()
+    }
     func updateImages(_ images: [JournalImage]) {
         let rects = JournalTypography.exclusionRects(for: images)
         guard rects != imageRects else { return }
@@ -146,7 +153,13 @@ enum JournalTypography {
         return result
     }
 
+    private static let presetAttributes = Dictionary(uniqueKeysWithValues: JournalParagraphRole.allCases.map {
+        ($0, makeAttributes(for: $0))
+    })
     static func attributes(for role: JournalParagraphRole = .body) -> [NSAttributedString.Key: Any] {
+        presetAttributes[role]!
+    }
+    private static func makeAttributes(for role: JournalParagraphRole) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
@@ -160,7 +173,7 @@ enum JournalTypography {
         #else
         let color = NSColor(TrailPalette.primaryText)
         #endif
-        return [.font: font, .foregroundColor: color, .paragraphStyle: paragraph, roleKey: role.rawValue]
+        return [.font: font, .foregroundColor: color, .paragraphStyle: paragraph.copy() as! NSParagraphStyle, roleKey: role.rawValue]
     }
     static func attributed(_ text: String, roles: [JournalParagraphRole]) -> NSAttributedString {
         let result = NSMutableAttributedString(string: text, attributes: attributes())
@@ -186,8 +199,44 @@ enum JournalTypography {
             return role
         }
     }
+    // Keep TextKit's existing glyph/layout cache when only a small part of a note changes.
+    // Ranges use UTF-16, as native text storage does, without splitting a surrogate pair.
+    static func edit(from old: String, to new: String) -> (oldRange: NSRange, newRange: NSRange, replacement: String)? {
+        guard old != new else { return nil }
+        let before = old as NSString, after = new as NSString
+        let commonLength = min(before.length, after.length)
+        var prefix = 0
+        while prefix < commonLength, before.character(at: prefix) == after.character(at: prefix) { prefix += 1 }
+        if prefix > 0, prefix < commonLength, (0xDC00...0xDFFF).contains(before.character(at: prefix)) { prefix -= 1 }
+        var suffix = 0
+        while suffix < commonLength - prefix,
+              before.character(at: before.length - suffix - 1) == after.character(at: after.length - suffix - 1) { suffix += 1 }
+        if suffix > 0, (0xDC00...0xDFFF).contains(before.character(at: before.length - suffix)) { suffix -= 1 }
+        let oldRange = NSRange(location: prefix, length: before.length - prefix - suffix)
+        let newRange = NSRange(location: prefix, length: after.length - prefix - suffix)
+        return (oldRange, newRange, after.substring(with: newRange))
+    }
+    static func applyStyles(to storage: NSTextStorage, roles: [JournalParagraphRole], invalidated: NSRange?) {
+        let text = storage.string as NSString
+        let dirty = invalidated.map { text.paragraphRange(for: $0) }
+        var position = 0
+        for (index, line) in storage.string.components(separatedBy: "\n").enumerated() {
+            let length = (line as NSString).length + (position + (line as NSString).length < text.length ? 1 : 0)
+            let range = NSRange(location: position, length: length)
+            let role = index < roles.count ? roles[index] : .body
+            let needsNormalization = dirty.map { NSIntersectionRange($0, range).length > 0 } == true
+            if length > 0, needsNormalization || storage.attribute(roleKey, at: position, effectiveRange: nil) as? String != role.rawValue {
+                storage.setAttributes(attributes(for: role), range: range)
+            }
+            position += length
+        }
+    }
     static func measuredPageHeight(for text: String, roles: [JournalParagraphRole] = [], images: [JournalImage] = []) -> CGFloat {
         let layout = RuledTextLayout(text: text + "\n ", roles: roles, images: images)
+        return measuredPageHeight(for: layout, images: images)
+    }
+    static func measuredPageHeight(for layout: RuledTextLayout, images: [JournalImage]) -> CGFloat {
+        layout.manager.ensureLayout(for: layout.container)
         let height = layout.manager.usedRect(for: layout.container).height
         let imageBottom = (images.map { $0.y + $0.height }.max() ?? 0) + TrailLayout.pageEdgeInset
         return max(TrailLayout.minimumPageHeight, ceil(max(height + 64, imageBottom) / lineHeight) * lineHeight)
@@ -224,20 +273,45 @@ enum JournalTypography {
     }
 }
 
+// Owned by one editor, so mode changes reuse the raster and locking releases it.
+final class JournalTextRaster {
+    private var text: String?
+    private var roles: [JournalParagraphRole] = []
+    private var bounds: [CGRect] = []
+    private var height: CGFloat = 0
+    private var rendered: Image?
+
+    func image(text: String, roles: [JournalParagraphRole], images: [JournalImage], height: CGFloat) -> Image? {
+        let bounds = images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        if self.text != text || self.roles != roles || self.bounds != bounds || self.height != height {
+            self.text = text; self.roles = roles; self.bounds = bounds; self.height = height
+            rendered = JournalTypography.image(text: text, roles: roles, images: images, height: height)
+        }
+        return rendered
+    }
+}
+
 struct JournalTypedContent: View, Equatable {
     let text: String
     var roles: [JournalParagraphRole] = []
     var images: [JournalImage] = []
     let pageHeight: CGFloat
+    var raster: JournalTextRaster? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight &&
+        lhs.text == rhs.text && lhs.roles == rhs.roles && lhs.pageHeight == rhs.pageHeight && lhs.raster === rhs.raster &&
         lhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) } ==
         rhs.images.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
     }
 
+    private var renderedImage: Image? {
+        let height = pageHeight - JournalTypography.topInset - TrailLayout.textBottom
+        if let raster { return raster.image(text: text, roles: roles, images: images, height: height) }
+        return JournalTypography.image(text: text, roles: roles, images: images, height: height)
+    }
+
     var body: some View {
-        JournalTypography.image(text: text, roles: roles, images: images, height: pageHeight - JournalTypography.topInset - TrailLayout.textBottom)?
+        renderedImage?
             .resizable()
             .frame(width: JournalTypography.textWidth, height: pageHeight - JournalTypography.topInset - TrailLayout.textBottom)
             .frame(width: TrailLayout.pageWidth, height: pageHeight, alignment: .topLeading)
@@ -263,6 +337,7 @@ struct JournalTypingView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isScrollEnabled = false
         view.textContainerInset = .zero
+        view.textContainer.widthTracksTextView = false
         view.typingAttributes = JournalTypography.attributes(for: role)
         view.accessibilityLabel = "Journal text"
         view.delegate = context.coordinator
@@ -271,6 +346,11 @@ struct JournalTypingView: UIViewRepresentable {
         tap.delegate = context.coordinator
         view.addGestureRecognizer(tap)
         return view
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        // The paper is scaled by SwiftUI. UIKit must keep its logical 520 pt
+        // text width rather than expanding to the text view's intrinsic size.
+        CGSize(width: JournalTypography.textWidth, height: proposal.height ?? TrailLayout.minimumPageHeight)
     }
     func updateUIView(_ view: UITextView, context: Context) { context.coordinator.update(self, view: view) }
     static func dismantleUIView(_ view: UITextView, coordinator: JournalTextCoordinator) {
@@ -323,7 +403,21 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
     var layout: RuledTextLayout?
     private var applying = false
     private var lastRole: JournalParagraphRole
-    init(_ parent: JournalTypingView) { self.parent = parent; lastRole = parent.role }
+    private var appliedText: String
+    private var appliedRoles: [JournalParagraphRole]
+    private var pendingEditRange: NSRange?
+    init(_ parent: JournalTypingView) {
+        self.parent = parent; lastRole = parent.role
+        appliedText = parent.text; appliedRoles = parent.roles
+    }
+
+    private func isComposing(_ view: JournalNativeTextView) -> Bool {
+        #if os(iOS)
+        return view.markedTextRange != nil
+        #else
+        return view.hasMarkedText()
+        #endif
+    }
 
     private func selection(_ view: JournalNativeTextView) -> NSRange {
         #if os(iOS)
@@ -342,12 +436,22 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
     func update(_ parent: JournalTypingView, view: JournalNativeTextView) {
         self.parent = parent
         guard let storage = layout?.storage else { return }
+        if isComposing(view) {
+            guard appliedText != parent.text || appliedRoles != parent.roles else { return }
+            // A real model replacement ends composition before applying the newer
+            // contents. Ordinary toolbar updates leave marked text untouched.
+            applying = true
+            view.unmarkText()
+            applying = false
+            pendingEditRange = nil
+        }
         layout?.updateImages(parent.images)
         applying = true
         defer { applying = false }
-        if storage.string != parent.text || JournalTypography.roles(in: storage, fallback: parent.role) != parent.roles {
+        if appliedText != parent.text || appliedRoles != parent.roles {
             let range = selection(view)
-            storage.setAttributedString(JournalTypography.attributed(parent.text, roles: parent.roles))
+            layout?.update(text: parent.text, roles: parent.roles)
+            appliedText = parent.text; appliedRoles = parent.roles
             select(NSRange(location: min(range.location, storage.length), length: 0), view: view)
         }
         if lastRole != parent.role {
@@ -356,6 +460,7 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
             if range.length > 0 { storage.setAttributes(JournalTypography.attributes(for: parent.role), range: range) }
             view.typingAttributes = JournalTypography.attributes(for: parent.role)
             let roles = JournalTypography.roles(in: storage, fallback: parent.role)
+            appliedRoles = roles
             DispatchQueue.main.async { [parent] in parent.roles = roles; parent.save() }
         } else {
             view.typingAttributes = JournalTypography.attributes(for: parent.role)
@@ -364,16 +469,37 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
     private func changed(_ view: JournalNativeTextView) {
         guard !applying, let storage = layout?.storage else { return }
         applying = true
-        let range = selection(view)
         let roles = JournalTypography.roles(in: storage, fallback: parent.role)
-        // Normalize pasted text to the fixed journal presets.
-        storage.setAttributedString(JournalTypography.attributed(storage.string, roles: roles))
-        select(NSRange(location: min(range.location, storage.length), length: 0), view: view)
-        view.typingAttributes = JournalTypography.attributes(for: parent.role)
+        if !isComposing(view) {
+            // Use the actual replacement range: rich paste can change attributes
+            // even where the replacement characters match the previous text.
+            let fullRange = NSRange(location: 0, length: storage.length)
+            var dirty = fullRange
+            if let pendingEditRange, pendingEditRange.location <= storage.length,
+               pendingEditRange.length <= storage.length - pendingEditRange.location {
+                dirty = pendingEditRange
+                if let edit = JournalTypography.edit(from: appliedText, to: storage.string) {
+                    dirty = NSUnionRange(dirty, edit.newRange)
+                }
+            }
+            storage.beginEditing()
+            JournalTypography.applyStyles(to: storage, roles: roles, invalidated: dirty)
+            storage.endEditing()
+            view.typingAttributes = JournalTypography.attributes(for: parent.role)
+        }
+        pendingEditRange = nil
+        // Publish raw composition without reformatting it, so saving and sync see
+        // local edits and a late composition callback cannot revive stale text.
+        appliedText = storage.string; appliedRoles = roles
         parent.text = storage.string
         parent.roles = roles
         applying = false
         parent.save()
+    }
+    private func willReplace(_ range: NSRange, with replacement: String?) {
+        guard !applying else { return }
+        let edited = NSRange(location: range.location, length: replacement.map { ($0 as NSString).length } ?? range.length)
+        pendingEditRange = pendingEditRange.map { NSUnionRange($0, edited) } ?? edited
     }
     // Clicking an unused ruled row adds real empty paragraphs, so its position
     // survives reopening and uses the same layout when exported.
@@ -408,9 +534,17 @@ final class JournalTextCoordinator: NSObject, JournalNativeTextDelegate {
         }
     }
     #if os(iOS)
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        willReplace(range, with: text)
+        return true
+    }
     func textViewDidChange(_ textView: UITextView) { changed(textView) }
     func textViewDidChangeSelection(_ textView: UITextView) { selectionChanged(textView) }
     #else
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        willReplace(affectedCharRange, with: replacementString)
+        return true
+    }
     func textDidChange(_ notification: Notification) { if let view = notification.object as? NSTextView { changed(view) } }
     func textViewDidChangeSelection(_ notification: Notification) { if let view = notification.object as? NSTextView { selectionChanged(view) } }
     #endif

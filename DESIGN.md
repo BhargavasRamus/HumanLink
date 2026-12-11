@@ -137,11 +137,11 @@ Storage & Privacy shows the number of full local note copies and an iCloud recov
 
 ## Motion, feedback and responsiveness
 
-Button presses settle in 100 ms and release in 180 ms with no extra bounce. Pointer hover adds a faint accent tint. Reduce Motion removes scaling and animated transitions; actions still update immediately. Sidebar dismissal uses a short 200 ms transition. Do not animate live ink, typing, paper zoom or text reflow.
+Button presses settle in 100 ms and release in 180 ms with no extra bounce. Pointer hover adds a faint accent tint. Reduce Motion removes scaling and animated transitions; actions still update immediately. Sidebar dismissal and note changes use a short 200 ms transition; mode changes animate only the toolbar controls over 180 ms. Do not animate live ink, typing, paper zoom or text reflow.
 
 On iPhone/iPad, use a light selection haptic for an intentional tool, color, paragraph-style or collection change. Use a soft impact for a new page, a completed image/card placement, or confirming a thread. Prepare feedback while the editor is active. Do not vibrate for keystrokes, caret movement, live drags, search, autosave or background sync. On Macs with a compatible trackpad, completed image/card placements use native alignment feedback. Ordinary Mac buttons keep native feedback.
 
-Cache typed-page measurement only within each editor, keyed by the actual text, paragraph presets and image bounds. Reuse the text raster when those inputs and page height are unchanged. Ink changes must still extend the page as needed. These caches are released with the editor and never persist note contents outside journal storage.
+Cache typed-page measurement only within each editor, keyed by the actual text, paragraph presets and image bounds. Reuse TextKit layout for small edits and normalize only edited paragraphs, preserving native text composition and Undo. Reuse the text raster across mode changes when those inputs and page height are unchanged. Cache decoded photos within their views and ink height by the actual drawing contents, so menu and tool changes do not decode them again. Ink changes must still extend the page as needed. These caches are released with the editor and never persist note contents outside journal storage.
 
 ## Reading and editing
 

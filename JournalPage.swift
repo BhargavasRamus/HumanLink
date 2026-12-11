@@ -119,11 +119,26 @@ struct JournalPaper: View {
     }
 }
 
+// Placement and toolbar updates do not change photo pixels. Keep the decoded
+// thumbnail with its view instead of decoding it again on each drag or keystroke.
+final class JournalImageRaster {
+    private var data: Data?
+    private var rendered: Image?
+    func image(for data: Data) -> Image? {
+        if self.data != data {
+            self.data = data
+            rendered = journalPlatformImage(data)
+        }
+        return rendered
+    }
+}
+
 struct JournalImageContent: View {
     let image: JournalImage
+    @State private var raster = JournalImageRaster()
 
     var body: some View {
-        journalPlatformImage(image.data)?
+        raster.image(for: image.data)?
             .resizable().scaledToFit()
             .frame(width: image.width, height: image.height)
     }

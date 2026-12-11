@@ -28,8 +28,8 @@ struct HumanTrailApp: App {
     }
 }
 
-struct InkPoint: Codable { var x: Double; var y: Double }
-struct InkStroke: Codable, Identifiable {
+struct InkPoint: Codable, Equatable { var x: Double; var y: Double }
+struct InkStroke: Codable, Identifiable, Equatable {
     var id = UUID()
     var points: [InkPoint] = []
     var appearance = InkAppearance()
@@ -252,6 +252,7 @@ struct JournalView: View {
                                                 max: TrailLayout.sidebarMaxWidth)
                 .toolbar { themeMenu }
         } detail: {
+            ZStack {
             if !journal.isReady {
                 JournalRecovery(message: journal.issue ?? "Unlock your device, then try opening your journal again.", retry: journal.retryOpening)
                     .background { TrailSurface(theme: theme).ignoresSafeArea() }
@@ -271,12 +272,15 @@ struct JournalView: View {
                           organize: { requestGrouping() }, grouping: chatGPT.busy,
                           deleteNote: { requestDeletion(selected) }, initialInputMode: editOnOpen == selected ? .write : .read)
                     .id(selected)
+                    .transition(.opacity)
             } else {
                 JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
                             theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads },
                             deleteNote: requestDeletion, showSuggestions: { sheet = .suggestions }, shelf: shelf,
                             archiveNote: { journal.setArchived($0, archived: $1) })
             }
+            }
+            .animation(reduceMotion ? nil : TrailMotion.navigation, value: selected)
         }
         .onChange(of: selected) { _, selection in
             if selection != editOnOpen { editOnOpen = nil }
@@ -503,6 +507,11 @@ final class EditorPageMetrics {
     private var roles: [JournalParagraphRole] = []
     private var imageBounds: [CGRect] = []
     private var textHeight = TrailLayout.minimumPageHeight
+    private var layout: RuledTextLayout?
+    let raster = JournalTextRaster()
+    private var ink: Data?
+    private var desktopInk: [InkStroke] = []
+    private var inkHeight: CGFloat = 0
 
     func height(for entry: Entry) -> CGFloat { height(for: entry.firstPage) }
 
@@ -512,13 +521,27 @@ final class EditorPageMetrics {
             text = page.bodyText
             roles = page.bodyParagraphStyles
             imageBounds = bounds
-            textHeight = JournalTypography.pageHeight(for: page.bodyText, roles: roles, images: page.images)
+            if let layout {
+                layout.update(text: page.bodyText + "\n ", roles: roles)
+                layout.updateImages(page.images)
+            } else {
+                layout = RuledTextLayout(text: page.bodyText + "\n ", roles: roles, images: page.images)
+            }
+            if let layout {
+                let height = JournalTypography.measuredPageHeight(for: layout, images: page.images)
+                textHeight = min(JournalSecurityLimits.maximumPageHeight, height.isFinite ? height : TrailLayout.minimumPageHeight)
+            }
         }
-        return max(textHeight, page.inkPageHeight)
+        if ink != page.ink || desktopInk != page.desktopInk {
+            ink = page.ink; desktopInk = page.desktopInk
+            inkHeight = page.inkPageHeight
+        }
+        return max(textHeight, inkHeight)
     }
 }
 
 struct EntryView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var entry: Entry
     @Binding var writing: InkAppearance
     let groups: [JournalGroup]
@@ -594,7 +617,8 @@ struct EntryView: View {
                             .frame(width: JournalTypography.textWidth, height: paperHeight - JournalTypography.topInset - TrailLayout.textBottom)
                             .position(x: TrailLayout.textLeading + JournalTypography.textWidth / 2, y: JournalTypography.topInset + (paperHeight - JournalTypography.topInset - TrailLayout.textBottom) / 2)
                     } else {
-                        JournalTypedContent(text: activePage.bodyText, roles: activePage.bodyParagraphStyles, images: activePage.images, pageHeight: paperHeight)
+                        JournalTypedContent(text: activePage.bodyText, roles: activePage.bodyParagraphStyles, images: activePage.images, pageHeight: paperHeight,
+                                            raster: pageMetrics.raster)
                             .equatable()
                     }
                     #if os(iOS)
@@ -796,6 +820,7 @@ struct EntryView: View {
             toolbarRow(compact: true).fixedSize(horizontal: true, vertical: false)
             toolbarRow(compact: true, simplified: true)
         }
+        .animation(reduceMotion ? nil : TrailMotion.settle, value: inputMode)
         .font(TrailTypography.toolbar)
         .buttonStyle(.borderless)
         .frame(maxWidth: TrailLayout.editorToolbarMaxWidth, minHeight: TrailLayout.toolbarHeight, maxHeight: TrailLayout.toolbarHeight)
@@ -836,6 +861,7 @@ struct EntryView: View {
                             .padding(.horizontal, TrailLayout.toolbarHorizontalPadding).frame(height: TrailLayout.touchTarget)
                     } else {
                         Image(systemName: inputMode.icon)
+                            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                             .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
                     }
                 }
