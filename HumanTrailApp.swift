@@ -59,6 +59,7 @@ struct Entry: Codable, Identifiable {
     var bodyText = ""
     var bodyParagraphStyles: [JournalParagraphRole] = []
     var groupID: UUID?
+    var archivedAt: Date?
     var continuationPages: [JournalNotePage] = []
 
     init() {}
@@ -94,7 +95,7 @@ struct Entry: Codable, Identifiable {
         return page.id
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, question, ink, photoInk, desktopInk, desktopPhotoInk, photo, images, bodyText, bodyParagraphStyles, groupID, continuationPages
+        case id, title, question, ink, photoInk, desktopInk, desktopPhotoInk, photo, images, bodyText, bodyParagraphStyles, groupID, archivedAt, continuationPages
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -110,6 +111,7 @@ struct Entry: Codable, Identifiable {
         bodyText = try values.decodeIfPresent(String.self, forKey: .bodyText) ?? ""
         bodyParagraphStyles = try values.decodeIfPresent([JournalParagraphRole].self, forKey: .bodyParagraphStyles) ?? []
         groupID = try values.decodeIfPresent(UUID.self, forKey: .groupID)
+        archivedAt = try values.decodeIfPresent(Date.self, forKey: .archivedAt)
         continuationPages = try values.decodeIfPresent([JournalNotePage].self, forKey: .continuationPages) ?? []
         guard pageIDs.count <= JournalNotePage.maximumPages, Set(pageIDs).count == pageIDs.count else {
             throw DecodingError.dataCorruptedError(forKey: .continuationPages, in: values, debugDescription: "Invalid journal page count or duplicate page IDs")
@@ -215,6 +217,7 @@ struct JournalView: View {
     @State private var selected: UUID?
     @State private var editOnOpen: UUID?
     @State private var scope: JournalScope = .all
+    @State private var shelf: JournalShelf = .active
     @State private var search = ""
     @State private var columns: NavigationSplitViewVisibility = .all
     @AppStorage("humanTrail.theme") private var theme: TrailTheme = .fieldJournal
@@ -243,7 +246,7 @@ struct JournalView: View {
                            theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
                            showThreads: { sheet = .threads }, showChatGPT: { sheet = .chatGPT },
                            showStorage: { sheet = .storage }, deleteNote: requestDeletion,
-                           showSuggestions: { sheet = .suggestions })
+                           showSuggestions: { sheet = .suggestions }, shelf: $shelf)
                 .navigationTitle("The Human Trail")
                 .navigationSplitViewColumnWidth(min: TrailLayout.sidebarMinWidth, ideal: TrailLayout.sidebarIdealWidth,
                                                 max: TrailLayout.sidebarMaxWidth)
@@ -271,7 +274,8 @@ struct JournalView: View {
             } else {
                 JournalHome(entries: journal.entries, threads: journal.threads, scope: scope, groups: journal.groups,
                             theme: theme, newNote: startWriting, openNote: { selected = $0 }, showThreads: { sheet = .threads },
-                            deleteNote: requestDeletion, showSuggestions: { sheet = .suggestions })
+                            deleteNote: requestDeletion, showSuggestions: { sheet = .suggestions }, shelf: shelf,
+                            archiveNote: { journal.setArchived($0, archived: $1) })
             }
         }
         .onChange(of: selected) { _, selection in
@@ -363,6 +367,7 @@ struct JournalView: View {
             case .suggestions:
                 JournalSuggestionScreen(journal: journal, connection: chatGPT, automaticGrouping: $autoGrouping, theme: theme) { id in
                     scope = .all
+                    shelf = .active
                     search = ""
                     selected = id
                 }
@@ -370,6 +375,7 @@ struct JournalView: View {
                 ThreadBoard(journal: journal, chatGPT: chatGPT, automaticGrouping: $autoGrouping,
                             theme: theme, initialEntryID: selected) { id in
                     scope = .all
+                    shelf = journal.entries.first { $0.id == id }?.isArchived == true ? .archive : .active
                     search = ""
                     selected = id
                 }
@@ -420,6 +426,7 @@ struct JournalView: View {
         entry.groupID = scope.groupID ?? (scope == .all ? selectedEntry?.groupID : nil)
         journal.entries.append(entry)
         journal.save()
+        shelf = .active
         editOnOpen = entry.id
         selected = entry.id
         TrailFeedback.completedAction()
@@ -427,7 +434,8 @@ struct JournalView: View {
         groupingMessage = nil
     }
     private func startWriting() {
-        if let blank = journal.entries.first(where: { scope.includes($0) && $0.isBlank && journal.isContentLoaded($0.id) }) {
+        if let blank = journal.entries.first(where: { scope.includes($0) && !$0.isArchived && $0.isBlank && journal.isContentLoaded($0.id) }) {
+            shelf = .active
             editOnOpen = blank.id
             selected = blank.id
             TrailFeedback.completedAction()
@@ -1017,6 +1025,16 @@ struct EntryView: View {
                     showingDetails = false
                 }.buttonStyle(.bordered)
             }
+            Divider()
+            Label(entry.isArchived ? "Archived · available offline" : "Active note", systemImage: entry.isArchived ? "archivebox" : "tray")
+                .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+            ArchiveNoteButton(isArchived: entry.isArchived) {
+                entry.setArchived(!entry.isArchived)
+                save()
+                showingDetails = false
+                TrailFeedback.completedAction()
+            }
+            .frame(minHeight: TrailLayout.touchTarget)
         }
         .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
         .presentationCompactAdaptation(.popover)

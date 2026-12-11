@@ -163,6 +163,23 @@ import UniformTypeIdentifiers
         }
     }
     func isCloudOnly(_ id: UUID) -> Bool { state.cloudOnly.contains(id) }
+    func setArchived(_ id: UUID, archived: Bool) {
+        guard isReady, !isCloudOnly(id), entries.contains(where: { $0.id == id && $0.isArchived != archived }) else { return }
+        // Load a complete local note before changing metadata; a disk summary is never a replacement body.
+        if state.unloadedEntries.contains(id) {
+            do {
+                try captureEdits()
+                try hydrate(&state, name: "entry.\(id.uuidString)")
+                publish()
+            } catch {
+                issue = "The note could not be opened to change its archive status. \(error.localizedDescription)"
+                return
+            }
+        }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].setArchived(archived)
+        save()
+    }
     var offlineCount: Int { entries.count - state.cloudOnly.count }
     var cloudRecoveryNeeded: Bool { isReady && state.cloudRecoveryNeeded }
     var canRestoreCloud: Bool { isReady && state.account != nil && state.cloudKeyID != nil }

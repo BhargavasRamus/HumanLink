@@ -1,5 +1,22 @@
 import SwiftUI
 
+enum JournalShelf: String, CaseIterable, Identifiable {
+    case active, archive, all
+    var id: Self { self }
+    var title: String {
+        switch self { case .active: "Active"; case .archive: "Archive"; case .all: "All Notes" }
+    }
+    var searchPrompt: String {
+        switch self { case .active: "Search active notes"; case .archive: "Search archive"; case .all: "Search all notes" }
+    }
+    var homeTitle: String {
+        switch self { case .active: "Your active journal"; case .archive: "Your archive"; case .all: "All your notes" }
+    }
+    func includes(_ entry: Entry) -> Bool {
+        switch self { case .active: !entry.isArchived; case .archive: entry.isArchived; case .all: true }
+    }
+}
+
 enum JournalScope: Hashable {
     case all, ungrouped, group(UUID)
 
@@ -21,6 +38,11 @@ enum JournalScope: Hashable {
 }
 
 enum JournalSearch {
+    static func results(in entries: [Entry], query: String, groups: [JournalGroup], shelf: JournalShelf,
+                        scope: JournalScope = .all) -> [Entry] {
+        entries.filter { shelf.includes($0) && scope.includes($0) && matches($0, query: query, groups: groups) }
+    }
+
     static func matches(_ entry: Entry, query: String, groups: [JournalGroup]) -> Bool {
         let tokens = query.split(whereSeparator: \.isWhitespace)
         guard !tokens.isEmpty else { return true }
@@ -31,6 +53,11 @@ enum JournalSearch {
 }
 
 extension Entry {
+    var isArchived: Bool { archivedAt != nil }
+    mutating func setArchived(_ archived: Bool, now: Date = Date()) {
+        guard isArchived != archived else { return }
+        archivedAt = archived ? now : nil
+    }
     var isBlank: Bool {
         JournalThread.oneLine(title + question + allBodyText).isEmpty && ink.isEmpty && photoInk.isEmpty &&
         desktopInk.isEmpty && desktopPhotoInk.isEmpty && images.isEmpty && photo == nil && continuationPages.allSatisfy(\.isBlank)
@@ -56,10 +83,13 @@ struct JournalLibrary: View {
     let showStorage: () -> Void
     let deleteNote: (UUID) -> Void
     var showSuggestions: () -> Void = {}
+    @Binding var shelf: JournalShelf
 
     @State private var diskMatches: Set<UUID> = []
+    private var shelfEntries: [Entry] { journal.entries.filter { shelf.includes($0) } }
+    private var isSearching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var entries: [Entry] {
-        Array(journal.entries.filter { scope.includes($0) && (JournalSearch.matches($0, query: search, groups: journal.groups) || diskMatches.contains($0.id)) }.reversed())
+        Array(journal.entries.filter { shelf.includes($0) && scope.includes($0) && (JournalSearch.matches($0, query: search, groups: journal.groups) || diskMatches.contains($0.id)) }.reversed())
     }
     private var suggestedCount: Int { journal.threads.filter { $0.status.isSuggested }.count }
     @FocusState private var searchFocused: Bool
@@ -74,9 +104,22 @@ struct JournalLibrary: View {
                 Button("Suggestions", systemImage: "sparkles", action: showSuggestions)
                     .frame(maxWidth: .infinity).buttonStyle(TrailButtonStyle(theme: theme))
                     .disabled(!journal.isReady).help("Find topics in conversations, notes and ideas")
+                Picker("Note library", selection: Binding(get: { shelf }, set: { value in
+                    if shelf != value { TrailFeedback.changedSelection() }
+                    shelf = value
+                    selected = nil
+                })) {
+                    ForEach(JournalShelf.allCases) { value in
+                        Text(value.title).tag(value)
+                            .accessibilityLabel("\(value.title), \(journal.entries.filter { value.includes($0) }.count) notes")
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(minHeight: TrailLayout.touchTarget)
+                .accessibilityLabel("Note library")
+                .disabled(!journal.isReady)
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(TrailTheme.mutedInk)
-                    TextField("Search notes", text: $search).textFieldStyle(.plain)
+                    TextField(shelf.searchPrompt, text: $search).textFieldStyle(.plain)
                         .focused($searchFocused)
                         .task(id: search) {
                             diskMatches = []
@@ -84,7 +127,7 @@ struct JournalLibrary: View {
                             let result = await journal.localSearch(search)
                             if !Task.isCancelled { diskMatches = result }
                         }
-                        .accessibilityLabel("Search note titles, questions, text and groups")
+                        .accessibilityLabel("\(shelf.searchPrompt): titles, questions, text and groups")
                     if !search.isEmpty {
                         Button { search = "" } label: {
                             Image(systemName: "xmark.circle.fill").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
@@ -127,11 +170,11 @@ struct JournalLibrary: View {
 
             List(selection: $selected) {
                 Section {
-                    scopeButton("All Notes", icon: "tray.full", value: .all, count: journal.entries.count)
-                    scopeButton("Ungrouped", icon: "tray", value: .ungrouped, count: journal.entries.filter { $0.groupID == nil }.count)
+                    scopeButton("All Collections", icon: "folder", value: .all, count: shelfEntries.count)
+                    scopeButton("Ungrouped", icon: "tray", value: .ungrouped, count: shelfEntries.filter { $0.groupID == nil }.count)
                     ForEach(journal.groups) { group in
                         scopeButton(group.name, icon: "folder", value: .group(group.id),
-                                    count: journal.entries.filter { $0.groupID == group.id }.count)
+                                    count: shelfEntries.filter { $0.groupID == group.id }.count)
                     }
                 } header: {
                     HStack {
@@ -149,24 +192,44 @@ struct JournalLibrary: View {
                         }
                         .listRowBackground(selected == entry.id ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear)
                         .contextMenu {
+                            ArchiveNoteButton(isArchived: entry.isArchived) { journal.setArchived(entry.id, archived: !entry.isArchived) }
+                                .disabled(journal.isCloudOnly(entry.id))
                             DeleteNoteButton { deleteNote(entry.id) }
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            ArchiveNoteButton(isArchived: entry.isArchived) { journal.setArchived(entry.id, archived: !entry.isArchived) }
+                                .tint(theme.accent).disabled(journal.isCloudOnly(entry.id))
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button("Delete", systemImage: "xmark.circle.fill", role: .destructive) { deleteNote(entry.id) }
                                 .tint(TrailPalette.error)
                         }
                         .accessibilityAction(named: "Delete Note") { deleteNote(entry.id) }
+                        .accessibilityAction(named: entry.isArchived ? "Restore to Active" : "Archive Note") {
+                            journal.setArchived(entry.id, archived: !entry.isArchived)
+                        }
                     }
                     if entries.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(search.isEmpty ? "No notes in this collection" : "No matching notes").font(TrailTypography.subheadline)
-                            Text(search.isEmpty ? "Add a field note to start exploring." : "Try a title, a question, or a different word.")
+                            Text(isSearching ? "No matching notes" : (shelf == .archive ? "No archived notes in this collection" : "No notes in this collection"))
+                                .font(TrailTypography.subheadline)
+                            Text(isSearching ? "Try a title, a question, or a different word." :
+                                    (shelf == .archive ? "Archive a note from its details or library menu." : "Add a field note to start exploring."))
                                 .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
-                            if !search.isEmpty { Button("Clear Search") { search = "" } }
+                            if isSearching { Button("Clear Search") { search = "" } }
                         }.padding(.vertical, 12).listRowSeparator(.hidden)
                     }
+                    if isSearching && (shelf != .all || scope != .all) {
+                        Button("Search All Notes", systemImage: "magnifyingglass") {
+                            shelf = .all
+                            scope = .all
+                            selected = nil
+                        }
+                        .frame(minHeight: TrailLayout.touchTarget)
+                        .accessibilityHint("Include active and archived notes in every collection")
+                    }
                 } header: {
-                    HStack { FolioLabel(title: "FIELD NOTES", color: theme.accent); Spacer(); Text("\(entries.count)").font(TrailTypography.caption) }
+                    HStack { FolioLabel(title: isSearching ? "SEARCH RESULTS" : shelf.title.uppercased(), color: theme.accent); Spacer(); Text("\(entries.count)").font(TrailTypography.caption) }
                 }
             }
             .listStyle(.sidebar).scrollContentBackground(.hidden).disabled(!journal.isReady)
@@ -201,27 +264,32 @@ struct JournalLibrary: View {
     }
 
     private func scopeButton(_ title: String, icon: String, value: JournalScope, count: Int) -> some View {
-        Button {
+        libraryButton(title, icon: icon, isSelected: scope == value, count: count) {
             if scope != value { TrailFeedback.changedSelection() }
             scope = value
             selected = nil
-        } label: {
+        }
+    }
+
+    private func libraryButton(_ title: String, icon: String, isSelected: Bool, count: Int,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: TrailLayout.controlGap) {
-                Label(title, systemImage: scope == value ? icon + ".fill" : icon).lineLimit(1)
+                Label(title, systemImage: isSelected ? icon + ".fill" : icon).lineLimit(1)
                 Spacer(minLength: 4)
                 Text("\(count)").font(TrailTypography.caption).monospacedDigit()
                     .foregroundStyle(TrailTheme.mutedInk)
             }
-            .foregroundStyle(scope == value ? theme.accent : TrailTheme.ink)
+            .foregroundStyle(isSelected ? theme.accent : TrailTheme.ink)
             .padding(.horizontal, TrailLayout.collectionRowInset)
             .frame(minHeight: TrailLayout.touchTarget)
-            .background(scope == value ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear,
+            .background(isSelected ? theme.accent.opacity(TrailPalette.selectionOpacity) : .clear,
                         in: RoundedRectangle(cornerRadius: TrailLayout.controlRadius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(TrailButtonStyle(theme: theme, row: true))
         .accessibilityLabel("\(title), \(count) \(count == 1 ? "note" : "notes")")
-        .accessibilityAddTraits(scope == value ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -237,9 +305,20 @@ private struct JournalLibraryRow: View {
                 Text(entry.threadTitle).font(TrailTypography.action).lineLimit(2)
                 Text(cloudOnly ? "Available in iCloud" : entry.libraryPreview)
                     .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk).lineLimit(2)
+                if entry.isArchived {
+                    Label("Archived", systemImage: "archivebox").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
             if cloudOnly { Image(systemName: "icloud.and.arrow.down").foregroundStyle(TrailTheme.mutedInk).accessibilityLabel("Download to open") }
         }.padding(.vertical, 7).accessibilityElement(children: .combine)
+    }
+}
+
+struct ArchiveNoteButton: View {
+    let isArchived: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(isArchived ? "Restore to Active" : "Archive Note", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox", action: action)
     }
 }
 
@@ -264,7 +343,9 @@ struct JournalHome: View {
     let showThreads: () -> Void
     let deleteNote: (UUID) -> Void
     var showSuggestions: () -> Void = {}
-    private var notes: [Entry] { entries.filter { scope.includes($0) && !$0.isBlank } }
+    var shelf: JournalShelf = .active
+    var archiveNote: (UUID, Bool) -> Void = { _, _ in }
+    private var notes: [Entry] { entries.filter { shelf.includes($0) && scope.includes($0) && !$0.isBlank } }
     private var connectionCount: Int {
         let ids = Set(notes.map(\.id))
         return threads.filter { ids.contains($0.sourceID) && ids.contains($0.targetID) }.count
@@ -278,10 +359,10 @@ struct JournalHome: View {
                 }
                 VStack(alignment: .leading, spacing: TrailLayout.homeHeaderSpacing) {
                     VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
-                        Text(scope.title(groups: groups)).font(TrailTypography.hero)
+                        Text(scope == .all ? shelf.homeTitle : scope.title(groups: groups)).font(TrailTypography.hero)
                             .tracking(TrailLayout.homeTitleTracking).fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.isHeader)
-                        Text("A place to notice, reflect, and follow the connections.")
+                        Text(shelf == .archive ? "Earlier observations, ready to revisit. Archived notes stay available offline." : "A place to notice, reflect, and follow the connections.")
                             .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -305,7 +386,7 @@ struct JournalHome: View {
                 if !notes.isEmpty {
                     VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
                         HStack {
-                            FolioLabel(title: "YOUR LATEST PAGES", color: theme.accent)
+                            FolioLabel(title: shelf == .archive ? "ARCHIVED PAGES" : "YOUR LATEST PAGES", color: theme.accent)
                             Spacer(minLength: 0)
                             Text("\(notes.count)").font(TrailTypography.caption).monospacedDigit().foregroundStyle(TrailTheme.mutedInk)
                         }
@@ -336,7 +417,10 @@ struct JournalHome: View {
                                 }
                                 .buttonStyle(TrailButtonStyle(theme: theme, row: true))
                                 .accessibilityElement(children: .combine)
-                                .contextMenu { DeleteNoteButton { deleteNote(entry.id) } }
+                                .contextMenu {
+                                    ArchiveNoteButton(isArchived: entry.isArchived) { archiveNote(entry.id, !entry.isArchived) }
+                                    DeleteNoteButton { deleteNote(entry.id) }
+                                }
                             }
                         }.background { TrailPanel(theme: theme) }
                     }
@@ -344,11 +428,11 @@ struct JournalHome: View {
                         .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
                 } else {
                     VStack(alignment: .leading, spacing: TrailLayout.homeRowSpacing) {
-                        FolioLabel(title: "EVERY TRAIL STARTS WITH A NOTE", color: theme.accent)
-                        Text("A passing thought. A question. Something worth keeping.")
+                        FolioLabel(title: shelf == .archive ? "NO ARCHIVED NOTES" : "EVERY TRAIL STARTS WITH A NOTE", color: theme.accent)
+                        Text(shelf == .archive ? "Archive notes from their details or library menu. Restore them to Active whenever you need." : "A passing thought. A question. Something worth keeping.")
                             .font(TrailTypography.body).foregroundStyle(TrailTheme.mutedInk)
                             .fixedSize(horizontal: false, vertical: true)
-                        Label("Write, type, or add a photograph", systemImage: "pencil.tip")
+                        Label(shelf == .archive ? "Your pages and connections stay intact" : "Write, type, or add a photograph", systemImage: shelf == .archive ? "archivebox" : "pencil.tip")
                             .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
                     }
                     .padding(TrailLayout.homeRowPadding).frame(maxWidth: .infinity, alignment: .leading)

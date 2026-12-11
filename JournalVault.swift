@@ -479,6 +479,7 @@ extension Entry {
         var result = Entry()
         result.id = id; result.title = title; result.question = String(question.prefix(200))
         result.groupID = groupID; result.bodyText = String(allBodyText.prefix(300))
+        result.archivedAt = archivedAt
         return result
     }
 }

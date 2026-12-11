@@ -138,6 +138,19 @@ final class TestJournalKeys: JournalKeyStore {
         let boundedJournal = Journal(directory: largeDirectory, keys: keys)
         let found = await boundedJournal.localSearch("find-hidden-offline-body")
         try check(found.count == 9)
+        // Archiving an unloaded note must hydrate its body and preserve archive metadata in the index.
+        let archiveID = boundedJournal.entries.first { !boundedJournal.isContentLoaded($0.id) }!.id
+        boundedJournal.setArchived(archiveID, archived: true)
+        try check(boundedJournal.issue == nil && boundedJournal.entries.first { $0.id == archiveID }!.isArchived)
+        let archivedState = try largeVault.load()
+        let archivedBody = try largeVault.entry(archiveID, state: archivedState)
+        try check(archivedBody.isArchived && archivedBody.images[0].data == image)
+        try check(archivedState.archive.entries.first { $0.id == archiveID }!.isArchived,
+                  "Archive status must survive an unloaded summary and reopening")
+        boundedJournal.setArchived(archiveID, archived: false)
+        let restoredState = try largeVault.load()
+        let restoredBody = try largeVault.entry(archiveID, state: restoredState)
+        try check(!restoredBody.isArchived && restoredBody.images[0].data == image && restoredBody.bodyText.contains("find-hidden-offline-body"))
         await boundedJournal.openEntry(unloaded)
         try check(boundedJournal.isContentLoaded(unloaded) && boundedJournal.entries.first { $0.id == unloaded }!.images.count == 1)
 
