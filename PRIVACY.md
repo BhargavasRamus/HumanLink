@@ -47,3 +47,11 @@ You can keep using the journal without an AI connection, disable automatic group
 An exported PDF contains the selected journal content. Anyone who can access that file can read it. Choose its destination and sharing permissions accordingly.
 
 Use the support contact provided with your app distribution for questions about HumanTrail. Apple and the selected AI provider offer their own account, usage and access controls.
+
+### Connecting ChatGPT on another device
+
+Pairing starts on the receiving iPhone or iPad. Its public request contains a device name, a unique host ID, a one-time public key/nonce and expiry. Compare the complete code on both devices before authorizing on the Mac. HumanTrail requests a fresh session for the existing ChatGPT registration, keeps the Mac's original session, and encrypts the device session with CryptoKit HPKE for that one recipient. AirDrop/Files exports contain only the public request or authenticated ciphertext. The receiving device verifies the signed ChatGPT identity and nonce, shows the account for approval, then atomically saves its session and consumes the request in its device-only Keychain. Its private pairing key is removed after acceptance. Expired, cancelled, substituted or already used requests cannot activate a connection. No credential or pairing private key enters a journal backup or synchronizable Keychain record.
+
+The receiving device owns its later renewals. This is an extension of OpenAI's protected session-transfer approach; independent server-side renewal/revocation behavior must be verified with live devices. Removing an encrypted file on the Mac does not sign out a device that already imported it. Use ChatGPT Settings > Usage to manage app access, including an unused grant whose cancellation could not be confirmed. Pairing does not read or import ChatGPT history.
+
+On iPhone/iPad, the public request and an optional encrypted incoming response may appear in the app's Files folder under ChatGPT Pairing. That folder is excluded from backup. The active pairing screen may automatically verify a newly delivered encrypted file, but it does not activate a connection until you approve the verified account. Accepted/cancelled pairing files are removed.

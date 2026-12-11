@@ -12,6 +12,7 @@ struct AIConnectionSettings: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: AIAccountEditorRoute?
     @State private var removing: AIProviderAccount?
+    @State private var pairing = false
     private var accounts: [AIProviderAccount] { connection.apiAccounts.filter { $0.provider == connection.provider } }
 
     var body: some View {
@@ -81,6 +82,9 @@ struct AIConnectionSettings: View {
             .sheet(item: $editing) { route in
                 AIAccountEditor(connection: connection, provider: route.provider, account: route.account) { automatic = false }
             }
+            .sheet(isPresented: $pairing) {
+                ChatGPTPairingScreen(connection: connection) { automatic = false }
+            }
             .alert("Remove this AI connection?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
                 Button("Remove Connection", role: .destructive) {
                     if let removing { automatic = false; connection.removeAPIAccount(removing.id) }
@@ -110,12 +114,19 @@ struct AIConnectionSettings: View {
                 .buttonStyle(TrailButtonStyle(theme: .fieldJournal, prominent: true)).disabled(connection.busy)
             if !connection.accounts.isEmpty {
                 Button("Add ChatGPT Account") { connection.connect(newAccount: true) }.disabled(connection.busy)
+                Button("Connect an iPhone or iPad") { pairing = true }.disabled(connection.busy)
                 Button("Sign Out of ChatGPT") { automatic = false; Task { await connection.disconnect() } }.disabled(connection.busy)
             }
             if connection.signingIn { Button("Cancel Sign-in") { connection.cancelSignIn() } }
             #else
-            Text("ChatGPT account registrations can appear through iCloud Keychain, but ChatGPT authorization on iPhone and iPad is not implemented yet. A shared registration alone cannot use plan credits. Gemini, Claude, OpenAI and compatible API keys work on this device.")
+            Text("Connect your existing ChatGPT subscription with a one-time pairing from HumanTrail on your Mac. This device then keeps its own renewable connection and can work independently.")
                 .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
+            Button("Connect ChatGPT from My Mac") { pairing = true }
+                .buttonStyle(TrailButtonStyle(theme: .fieldJournal, prominent: true)).disabled(connection.busy)
+            if connection.ready {
+                Button("Sign Out of ChatGPT on This Device") { automatic = false; Task { await connection.disconnect() } }
+                    .disabled(connection.busy)
+            }
             #endif
             Link("Manage ChatGPT usage and access", destination: AIProvider.chatGPT.keyURL!)
         }

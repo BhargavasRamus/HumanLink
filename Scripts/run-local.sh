@@ -15,7 +15,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-BUILD_ROOT="${HUMANTRAIL_LOCAL_BUILD_ROOT:-${TMPDIR:-/private/tmp}/HumanTrailLocal-build}"
+BUILD_KEY="$(printf '%s' "$PROJECT_ROOT" | shasum -a 256)"
+BUILD_KEY="${BUILD_KEY%% *}"
+BUILD_ROOT="${HUMANTRAIL_LOCAL_BUILD_ROOT:-${TMPDIR:-/private/tmp}/HumanTrailLocal-${BUILD_KEY:0:12}}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mkdir -p "$BUILD_ROOT"
 SIGNING_ARGS=(CODE_SIGNING_ALLOWED=NO INFOPLIST_KEY_HumanTrailAISharingEnabled=NO)

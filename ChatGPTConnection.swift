@@ -49,6 +49,9 @@ struct ChatGPTStore: Codable {
     var selectedAPIAccounts: [String: UUID]?
     var chatGPTModels: [String: String]?
     var sharedProfiles: [SharedAIRecord]?
+    var pendingDevicePairing: ChatGPTPendingDevicePairing?
+    var outgoingDeviceAuthorization: Data?
+    var consumedDevicePairings: [UUID]?
 }
 
 @MainActor protocol JournalPrivateConnection: AnyObject {
@@ -68,6 +71,12 @@ struct ChatGPTStore: Codable {
     @Published private(set) var signingIn = false
     @Published private(set) var issue: String?
     @Published private(set) var sharingStatus = "Connection sharing is unavailable in this unsigned build. Sign both devices with the same Apple Personal Team or developer team."
+    @Published private(set) var devicePairingRequest: ChatGPTDevicePairingRequest?
+    @Published private(set) var deviceAuthorization: Data?
+    @Published private(set) var deviceAccountReview: ChatGPTDeviceAccountReview?
+    private var lastDeviceInboxDigest: Data?
+    private var reviewedDeviceSession: (session: ChatGPTDeviceSession, expiresAt: Date, generation: UUID)?
+    private let authorizationForTesting: ((ChatGPTRegistration?, String, String) async throws -> ChatGPTRegistration)?
     private var store = ChatGPTStore()
     private var signInTask: Task<Void, Never>?
     #if os(macOS)
@@ -77,6 +86,7 @@ struct ChatGPTStore: Codable {
     private var providerSession: URLSession
     private let providerSessionFactory: () -> URLSession
     private var requestGeneration = UUID()
+    private var httpTransfers: [UUID: ChatGPTHTTPTransfer] = [:]
     private let credentials: any ConnectionCredentialStore
     private let sharedCredentials: (any SharedAICredentialStore)?
     private let syncNow: () -> Date
@@ -124,7 +134,9 @@ struct ChatGPTStore: Codable {
     init(credentials: any ConnectionCredentialStore = ConnectionKeychain(), legacyURL: URL? = ChatGPTConnection.defaultLegacyURL,
          sharedCredentials: (any SharedAICredentialStore)? = SharedAIKeychain.configured(), syncNow: @escaping () -> Date = Date.init,
          deferOpening: Bool = false, providerSession: URLSession? = nil, chatGPTSession: URLSession? = nil,
-         providerSessionFactory: @escaping () -> URLSession = AIProviderClient.makeSession) {
+         providerSessionFactory: @escaping () -> URLSession = AIProviderClient.makeSession,
+         authorizationForTesting: ((ChatGPTRegistration?, String, String) async throws -> ChatGPTRegistration)? = nil) {
+        self.authorizationForTesting = authorizationForTesting
         self.credentials = credentials
         self.sharedCredentials = sharedCredentials
         self.syncNow = syncNow
@@ -153,9 +165,13 @@ struct ChatGPTStore: Codable {
 
     private func clearPrivateMemory() {
         requestGeneration = UUID()
+        for transfer in httpTransfers.values { transfer.cancel() }
+        httpTransfers.removeAll()
         providerSession.invalidateAndCancel()
         providerSession = providerSessionFactory()
         apiAccounts = []
+        devicePairingRequest = nil; deviceAuthorization = nil
+        dismissDeviceAccountReview(); lastDeviceInboxDigest = nil
         provider = .chatGPT
         session.invalidateAndCancel()
         let configuration = URLSessionConfiguration.ephemeral
@@ -198,6 +214,8 @@ struct ChatGPTStore: Codable {
     }
 
     private func updateAccounts() {
+        devicePairingRequest = store.pendingDevicePairing?.request
+        deviceAuthorization = store.outgoingDeviceAuthorization
         provider = store.selectedProvider ?? .chatGPT
         apiAccounts = (store.apiCredentials ?? []).map(\.account)
         accounts = store.registrations.map {
@@ -397,79 +415,304 @@ struct ChatGPTStore: Codable {
         if !credentialsLoaded { reloadCredentials() }
         guard credentialsLoaded else { return }
         #if os(macOS)
-        busy = true
-        signingIn = true
-        issue = nil
+        busy = true; signingIn = true; issue = nil
         signInTask = Task {
-            defer {
-                busy = false; signingIn = false; callback?.cancel(); callback = nil; signInTask = nil
-                if privacyLocked { clearPrivateMemory() }
-            }
+            defer { finishSignIn() }
             do {
-                let previous = newAccount ? nil : registration
-                let verifier = try Self.randomString()
-                let state = try Self.randomString()
-                let nonce = try Self.randomString()
-                let server = try ChatGPTCallbackServer(state: state)
-                callback = server
-                let port = try await server.start()
-                let redirect = "http://127.0.0.1:\(port)/auth/callback"
-                try persist() // Persist this installation's host ID before its first sign-in.
-                var components = URLComponents(string: "https://auth.openai.com/api/accounts/authorize")!
-                var parameters = [
-                    "client_id": previous?.clientID ?? "dynamic_agent_client", "response_type": "code",
-                    "redirect_uri": redirect, "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
-                    "resource": "https://api.openai.com/v1", "state": state, "nonce": nonce,
-                    "code_challenge_method": "S256", "code_challenge": Self.base64url(Data(SHA256.hash(data: Data(verifier.utf8)))),
-                    "ext_agent_host_id": store.hostID
-                ]
-                if previous == nil { parameters["agent_name_hint"] = "The Human Trail" }
-                if let hint = previous?.tokens?.idToken { parameters["id_token_hint"] = hint }
-                if let email = previous?.email { parameters["login_hint"] = email }
-                components.queryItems = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
-                guard let url = components.url, NSWorkspace.shared.open(url) else {
-                    throw ConnectionError.problem("The sign-in browser could not be opened.")
-                }
-                let result = try await server.waitForCallback()
-                try Task.checkCancellation()
-                let values = try Self.callbackValues(result)
-                guard values["state"] == state else { throw ConnectionError.problem("The sign-in callback could not be verified.") }
-                guard values["error"] == nil else { throw ConnectionError.problem("ChatGPT sign-in was declined or cancelled.") }
-                guard let code = values["code"], !code.isEmpty else { throw ConnectionError.problem("Sign-in did not return an authorization code.") }
-                let clientID = values["client_id"] ?? previous?.clientID
-                guard let clientID, clientID != "dynamic_agent_client", !clientID.isEmpty,
-                      previous == nil || previous?.clientID == clientID else {
-                    throw ConnectionError.problem("The ChatGPT registration could not be verified.")
-                }
-                // Retain a newly issued registration even if a one-time code expires.
-                if !store.registrations.contains(where: { $0.clientID == clientID }) {
-                    store.registrations.append(ChatGPTRegistration(clientID: clientID))
-                    try persist()
-                }
-                let response = try await tokenRequest([
-                    "grant_type": "authorization_code", "client_id": clientID, "code": code,
-                    "code_verifier": verifier, "redirect_uri": redirect, "resource": "https://api.openai.com/v1"
-                ])
-                guard let token = response["id_token"] as? String else { throw ConnectionError.problem("ChatGPT did not return a verifiable identity.") }
-                let claims = try await validateIdentity(token, clientID: clientID, nonce: nonce)
-                guard let subject = claims["sub"] as? String, previous?.subject == nil || previous?.subject == subject else {
-                    throw ConnectionError.problem("Sign-in returned a different account. Use Add Account instead.")
-                }
-                let tokens = try Self.tokens(response, previous: nil)
-                guard let index = store.registrations.firstIndex(where: { $0.clientID == clientID }) else {
-                    throw ConnectionError.problem("The ChatGPT registration is unavailable. Try connecting again.")
-                }
-                store.registrations[index] = ChatGPTRegistration(clientID: clientID, subject: subject,
-                                                                 email: claims["email"] as? String, tokens: tokens)
-                activeID = clientID
+                let verified = try await authorizeRegistration(previous: newAccount ? nil : registration,
+                    hostID: store.hostID, nonce: Self.randomString())
+                if let index = store.registrations.firstIndex(where: { $0.clientID == verified.clientID }) {
+                    store.registrations[index] = verified
+                } else { store.registrations.append(verified) }
+                activeID = verified.clientID
                 try persist()
                 guard chatGPTReady else { throw ConnectionError.problem("Connected for identity only. Authorize ChatGPT plan usage to enable grouping.") }
                 if !privacyLocked { try await loadModels() }
             } catch is CancellationError {} catch { issue = error.localizedDescription }
         }
         #else
-        issue = "Connect ChatGPT on your Mac. Writing, groups and thread approval are available on this device."
+        issue = "Choose Connect ChatGPT from My Mac to link your existing subscription on this device."
         #endif
+    }
+
+    #if os(macOS)
+    private func finishSignIn() {
+        busy = false; signingIn = false; callback?.cancel(); callback = nil; signInTask = nil
+        if privacyLocked { clearPrivateMemory() }
+    }
+
+    private func authorizeRegistration(previous: ChatGPTRegistration?, hostID: String, nonce: String,
+                                       onTokenIssued: (ChatGPTRegistration) -> Void = { _ in }) async throws -> ChatGPTRegistration {
+        if let authorizationForTesting {
+            let issued = try await authorizationForTesting(previous, hostID, nonce)
+            onTokenIssued(issued)
+            return try await verifyAuthorization(issued, previous: previous, nonce: nonce)
+        }
+        let verifier = try Self.randomString()
+        let state = try Self.randomString()
+        let server = try ChatGPTCallbackServer(state: state)
+        callback = server
+        let port = try await server.start()
+        let redirect = "http://127.0.0.1:\(port)/auth/callback"
+        try persist()
+        var components = URLComponents(string: "https://auth.openai.com/api/accounts/authorize")!
+        var parameters = [
+            "client_id": previous?.clientID ?? "dynamic_agent_client", "response_type": "code",
+            "redirect_uri": redirect, "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+            "resource": "https://api.openai.com/v1", "state": state, "nonce": nonce,
+            "code_challenge_method": "S256", "code_challenge": Self.base64url(Data(SHA256.hash(data: Data(verifier.utf8)))),
+            "ext_agent_host_id": hostID
+        ]
+        if previous == nil { parameters["agent_name_hint"] = "The Human Trail" }
+        if let hint = previous?.tokens?.idToken { parameters["id_token_hint"] = hint }
+        if let email = previous?.email { parameters["login_hint"] = email }
+        components.queryItems = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = components.url, NSWorkspace.shared.open(url) else { throw ConnectionError.problem("The sign-in browser could not be opened.") }
+        let result = try await server.waitForCallback()
+        try Task.checkCancellation()
+        let values = try Self.callbackValues(result)
+        guard values["state"] == state else { throw ConnectionError.problem("The sign-in callback could not be verified.") }
+        guard values["error"] == nil else { throw ConnectionError.problem("ChatGPT sign-in was declined or cancelled.") }
+        guard let code = values["code"], !code.isEmpty else { throw ConnectionError.problem("Sign-in did not return an authorization code.") }
+        let clientID = values["client_id"] ?? previous?.clientID
+        guard let clientID, clientID != "dynamic_agent_client", !clientID.isEmpty,
+              previous == nil || previous?.clientID == clientID else { throw ConnectionError.problem("The ChatGPT registration could not be verified.") }
+        if previous == nil && !store.registrations.contains(where: { $0.clientID == clientID }) {
+            store.registrations.append(ChatGPTRegistration(clientID: clientID)); try persist()
+        }
+        let response = try await tokenRequest([
+            "grant_type": "authorization_code", "client_id": clientID, "code": code,
+            "code_verifier": verifier, "redirect_uri": redirect, "resource": "https://api.openai.com/v1"
+        ])
+        let issued = ChatGPTRegistration(clientID: clientID, tokens: try Self.tokens(response, previous: nil))
+        // Capture the distinct grant before any cancellable JWKS work, so a
+        // failed verification can still clean up only the newly issued session.
+        onTokenIssued(issued)
+        return try await verifyAuthorization(issued, previous: previous, nonce: nonce)
+    }
+
+    private func verifyAuthorization(_ issued: ChatGPTRegistration, previous: ChatGPTRegistration?, nonce: String) async throws -> ChatGPTRegistration {
+        guard let token = issued.tokens?.idToken else { throw ConnectionError.problem("ChatGPT did not return a verifiable identity.") }
+        let claims = try await validateIdentity(token, clientID: issued.clientID, nonce: nonce)
+        guard let subject = claims["sub"] as? String, previous?.subject == nil || previous?.subject == subject,
+              previous == nil || previous?.clientID == issued.clientID else {
+            throw ConnectionError.problem("Sign-in returned a different account. Use Add Account instead.")
+        }
+        return ChatGPTRegistration(clientID: issued.clientID, subject: subject, email: claims["email"] as? String, tokens: issued.tokens)
+    }
+    #endif
+
+    func beginDevicePairing(deviceName: String) throws {
+        guard credentialsLoaded, !privacyLocked, !busy else { throw ConnectionError.problem("Unlock your journal and finish the current AI request first.") }
+        let previous = store
+        let pending = try ChatGPTDevicePairing.create(hostID: store.hostID, deviceName: deviceName,
+            clientID: registration?.clientID, subject: registration?.subject)
+        store.pendingDevicePairing = pending
+        dismissDeviceAccountReview()
+        do { try persist(); issue = nil } catch { store = previous; updateAccounts(); throw error }
+        lastDeviceInboxDigest = nil
+        #if os(iOS)
+        ChatGPTPairingFiles.clear()
+        try? ChatGPTPairingFiles.writeRequest(pending.request)
+        #endif
+    }
+
+    func cancelDevicePairing() throws {
+        guard credentialsLoaded, !privacyLocked, !busy else { throw ConnectionError.problem("Unlock your journal and finish the current AI request first.") }
+        let previous = store
+        store.pendingDevicePairing = nil
+        do { try persist(); dismissDeviceAccountReview() } catch { store = previous; updateAccounts(); throw error }
+        lastDeviceInboxDigest = nil
+        #if os(iOS)
+        ChatGPTPairingFiles.clear()
+        #endif
+    }
+
+    func discardDeviceAuthorization() throws {
+        guard credentialsLoaded, !privacyLocked, !busy else { throw ConnectionError.problem("Unlock your journal and finish the current AI request first.") }
+        let previous = store
+        store.outgoingDeviceAuthorization = nil
+        do { try persist() } catch { store = previous; updateAccounts(); throw error }
+    }
+
+    func authorizeDevice(_ request: ChatGPTDevicePairingRequest, verificationCode: String) {
+        guard credentialsLoaded, !privacyLocked, !busy, provider == .chatGPT else { return }
+        #if os(macOS)
+        do {
+            try request.validate()
+            guard verificationCode == request.verificationCode, let current = registration, let subject = current.subject,
+                  request.hostID != store.hostID,
+                  request.expectedClientID == nil || request.expectedClientID == current.clientID,
+                  request.expectedSubject == nil || request.expectedSubject == subject else {
+                throw ConnectionError.problem("Compare the code on your iPhone or iPad, and choose the same ChatGPT account on both devices.")
+            }
+            busy = true; signingIn = true; issue = nil
+            signInTask = Task {
+                defer { finishSignIn() }
+                var issued: ChatGPTRegistration?
+                var saved = false
+                do {
+                    let phone = try await authorizeRegistration(previous: current, hostID: request.hostID, nonce: request.nonce,
+                        onTokenIssued: { issued = $0 })
+                    try Task.checkCancellation()
+                    guard phone.clientID == current.clientID, phone.subject == current.subject,
+                          let tokens = phone.tokens, tokens.accessToken != current.tokens?.accessToken,
+                          let refresh = tokens.refreshToken, refresh != current.tokens?.refreshToken else {
+                        issued = nil // Never revoke a response that could be the Mac's own session.
+                        throw ConnectionError.problem("ChatGPT did not issue a separate device session. Your Mac connection was kept.")
+                    }
+                    let sealed = try ChatGPTDevicePairing.seal(registration: phone, model: currentModel, request: request)
+                    let previous = store
+                    store.outgoingDeviceAuthorization = sealed
+                    do { try persist(); saved = true } catch {
+                        store = previous; updateAccounts()
+                        // A failed readback may follow a successful Keychain
+                        // write. Revoke only after a verified rollback; otherwise
+                        // the durable ciphertext must retain a usable grant.
+                        do {
+                            let rollback = try JSONEncoder().encode(previous)
+                            try credentials.write(rollback)
+                            guard try credentials.read() == rollback else { throw CredentialStoreError.problem("Rollback could not be verified.") }
+                        } catch {
+                            saved = true
+                            credentialsLoaded = false
+                            issue = "The device connection save could not be verified. Unlock and retry the secure connection before exporting or pairing again."
+                        }
+                        throw error
+                    }
+                } catch {
+                    var cleanupConfirmed = true
+                    if !saved, let issued, let refresh = issued.tokens?.refreshToken, refresh != current.tokens?.refreshToken {
+                        cleanupConfirmed = await Task { await self.revokeDeviceGrant(issued) }.value
+                    }
+                    if issue == nil, !(error is CancellationError) { issue = error.localizedDescription }
+                    if !cleanupConfirmed {
+                        issue = "The unused device session could not be revoked. Your Mac connection was kept. Review HumanTrail access in ChatGPT Settings > Usage."
+                    }
+                }
+            }
+        } catch { issue = error.localizedDescription }
+        #else
+        issue = "Open this pairing request in HumanTrail on your Mac."
+        #endif
+    }
+
+    #if os(macOS)
+    private func revokeDeviceGrant(_ grant: ChatGPTRegistration) async -> Bool {
+        guard let token = grant.tokens?.refreshToken else { return true }
+        // An uncancelled caller and a separate, bounded session allow cleanup
+        // after the main sign-in task or its transport was cancelled.
+        let template = providerSessionFactory()
+        let configuration = template.configuration
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 10
+        let cleanup = URLSession(configuration: configuration)
+        template.invalidateAndCancel()
+        defer { cleanup.invalidateAndCancel() }
+        do {
+            var discoveryRequest = URLRequest(url: URL(string: "https://auth.openai.com/.well-known/openid-configuration")!)
+            discoveryRequest.timeoutInterval = 5
+            let (data, discoveryResponse) = try await ChatGPTHTTPTransfer(configuration: cleanup.configuration, request: discoveryRequest, maximumBytes: 262144).value()
+            guard (discoveryResponse as? HTTPURLResponse)?.statusCode == 200, data.count <= 262144,
+                  let discovery = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let endpoint = discovery["revocation_endpoint"] as? String,
+                  let url = URL(string: endpoint), url.scheme == "https", url.host == "auth.openai.com",
+                  url.user == nil, url.password == nil else { return false }
+            var request = URLRequest(url: url); request.httpMethod = "POST"; request.timeoutInterval = 5
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Self.form(["token": token, "token_type_hint": "refresh_token", "client_id": grant.clientID])
+            let (_, response) = try await ChatGPTHTTPTransfer(configuration: cleanup.configuration, request: request, maximumBytes: 262144).value()
+            return (response as? HTTPURLResponse)?.statusCode == 200
+        } catch { return false }
+    }
+    #endif
+
+    func reviewDeviceAuthorizationInbox() async throws -> Bool {
+        #if os(iOS)
+        guard credentialsLoaded, !privacyLocked, !busy, store.pendingDevicePairing != nil,
+              deviceAccountReview == nil, let data = try ChatGPTPairingFiles.readAuthorization() else { return false }
+        let digest = Data(SHA256.hash(data: data))
+        guard digest != lastDeviceInboxDigest else { return false }
+        lastDeviceInboxDigest = digest
+        do {
+            try await reviewDeviceAuthorization(data)
+            return true
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                if lastDeviceInboxDigest == digest { lastDeviceInboxDigest = nil }
+            }
+            throw error
+        }
+        #else
+        return false
+        #endif
+    }
+
+    func reviewDeviceAuthorization(_ data: Data) async throws {
+        guard credentialsLoaded, !privacyLocked, !busy, let pending = store.pendingDevicePairing else {
+            throw ConnectionError.problem("Create a pairing request on this device before importing its encrypted connection.")
+        }
+        let generation = requestGeneration
+        dismissDeviceAccountReview()
+        busy = true
+        defer { finishAIRequest() }
+        let (imported, expiresAt) = try ChatGPTDevicePairing.open(data, pending: pending, hostID: store.hostID)
+        guard !(store.consumedDevicePairings ?? []).contains(imported.requestID),
+              let token = imported.registration.tokens?.idToken else { throw ConnectionError.problem("This pairing request was already used.") }
+        let claims = try await validateIdentity(token, clientID: imported.registration.clientID, nonce: pending.request.nonce)
+        try Task.checkCancellation()
+        guard generation == requestGeneration, credentialsLoaded, !privacyLocked,
+              store.pendingDevicePairing?.request.id == pending.request.id, expiresAt > Date(),
+              claims["sub"] as? String == imported.registration.subject else { throw CancellationError() }
+        if let existing = store.registrations.first(where: { $0.clientID == imported.registration.clientID }),
+           let subject = existing.subject, subject != imported.registration.subject {
+            throw ConnectionError.problem("This connection belongs to a different ChatGPT identity. Your previous connection was kept.")
+        }
+        var verified = imported.registration
+        verified.email = claims["email"] as? String
+        let verifiedSession = ChatGPTDeviceSession(requestID: imported.requestID, targetHostID: imported.targetHostID,
+            requestDigest: imported.requestDigest, registration: verified, model: imported.model)
+        reviewedDeviceSession = (verifiedSession, expiresAt, generation)
+        deviceAccountReview = ChatGPTDeviceAccountReview(label: verified.email ?? "ChatGPT account", clientID: verified.clientID, expiresAt: expiresAt)
+    }
+
+    func dismissDeviceAccountReview() {
+        reviewedDeviceSession = nil; deviceAccountReview = nil
+    }
+
+    func acceptDeviceAuthorization() throws {
+        guard credentialsLoaded, !privacyLocked, !busy, let reviewed = reviewedDeviceSession,
+              reviewed.generation == requestGeneration, reviewed.expiresAt > Date(),
+              let pending = store.pendingDevicePairing, pending.request.id == reviewed.session.requestID,
+              !(store.consumedDevicePairings ?? []).contains(reviewed.session.requestID) else {
+            throw ConnectionError.problem("The pairing review expired or was cancelled. Import the connection again.")
+        }
+        let imported = reviewed.session
+        try ChatGPTDevicePairing.validateSession(imported.registration, request: pending.request, now: Date())
+        let previous = store, previousID = activeID, previousModel = selectedModel
+        if let index = store.registrations.firstIndex(where: { $0.clientID == imported.registration.clientID }) {
+            guard store.registrations[index].subject == nil || store.registrations[index].subject == imported.registration.subject else {
+                throw ConnectionError.problem("The saved ChatGPT identity no longer matches. Import the connection again.")
+            }
+            store.registrations[index] = imported.registration
+        } else { store.registrations.append(imported.registration) }
+        store.pendingDevicePairing = nil
+        store.consumedDevicePairings = Array(((store.consumedDevicePairings ?? []) + [imported.requestID]).suffix(64))
+        store.selectedProvider = .chatGPT
+        if store.chatGPTModels == nil { store.chatGPTModels = [:] }
+        store.chatGPTModels?[imported.registration.clientID] = imported.model
+        activeID = imported.registration.clientID
+        do {
+            try persist()
+            requestGeneration = UUID()
+            models = []; selectedModel = imported.model ?? ""
+            dismissDeviceAccountReview(); lastDeviceInboxDigest = nil; issue = nil
+            #if os(iOS)
+            ChatGPTPairingFiles.clear()
+            #endif
+        } catch {
+            store = previous; activeID = previousID; selectedModel = previousModel; updateAccounts(); throw error
+        }
     }
 
     func cancelSignIn() {
@@ -506,7 +749,7 @@ struct ChatGPTStore: Codable {
                     request.httpMethod = "POST"
                     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
                     request.httpBody = Self.form(["token": token, "token_type_hint": "refresh_token", "client_id": current.clientID])
-                    let (_, response) = try await session.data(for: request)
+                    let (_, response) = try await performRequest(request)
                     revoked = (response as? HTTPURLResponse)?.statusCode == 200
                 }
             } catch { revoked = false }
@@ -675,13 +918,13 @@ struct ChatGPTStore: Codable {
             "instructions": instructions,
             "input": [["role": "user", "content": text]]
         ])
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await performRequest(request, maximumBytes: 1048576)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw ConnectionError.problem("ChatGPT could not start this request. Check your connection and ChatGPT plan limits.")
         }
         var result = ""
         var completed = false
-        for try await line in bytes.lines {
+        for line in String(decoding: bytes, as: UTF8.self).components(separatedBy: .newlines) {
             try Task.checkCancellation()
             guard line.hasPrefix("data: "), let data = line.dropFirst(6).data(using: .utf8),
                   let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
@@ -722,10 +965,25 @@ struct ChatGPTStore: Codable {
         return AIGroupSuggestion(groupID: existing?.id, name: existing?.name ?? name, reason: String(reason.prefix(300)))
     }
 
+    private func performRequest(_ request: URLRequest, maximumBytes: Int = 262144) async throws -> (Data, URLResponse) {
+        guard !privacyLocked || signingIn else { throw CancellationError() }
+        let id = UUID()
+        // Construct the URLSession task synchronously on this actor, before
+        // suspension. A privacy lock can then cancel it without racing an
+        // asynchronous task creation against an invalidated shared session.
+        let transfer = ChatGPTHTTPTransfer(configuration: session.configuration, request: request, maximumBytes: maximumBytes)
+        httpTransfers[id] = transfer
+        defer { httpTransfers.removeValue(forKey: id) }
+        return try await transfer.value()
+    }
+
     private func jsonGET(_ address: String, token: String? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: URL(string: address)!)
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await session.data(for: request)
+        // The plan model catalog includes capability metadata and can be much
+        // larger than token/JWKS responses. Keep its larger bound endpoint-specific.
+        let maximumBytes = address == "https://api.openai.com/v1/models" ? 16777216 : 262144
+        let (data, response) = try await performRequest(request, maximumBytes: maximumBytes)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ConnectionError.problem("The ChatGPT service could not complete this request. Please reconnect or try again.")
@@ -737,7 +995,7 @@ struct ChatGPTStore: Codable {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Self.form(values)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await performRequest(request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ConnectionError.problem("The ChatGPT authorization expired or could not be renewed. Please reconnect.")
@@ -775,13 +1033,16 @@ struct ChatGPTStore: Codable {
         return Data(base64Encoded: base + String(repeating: "=", count: (4 - base.count % 4) % 4))
     }
     private func validateIdentity(_ token: String, clientID: String, nonce: String?) async throws -> [String: Any] {
+        let generation = requestGeneration
         let discovery = try await jsonGET("https://auth.openai.com/.well-known/openid-configuration")
+        guard generation == requestGeneration else { throw CancellationError() }
         guard discovery["issuer"] as? String == "https://auth.openai.com",
               let address = discovery["jwks_uri"] as? String, let url = URL(string: address),
               url.scheme == "https", url.host == "auth.openai.com" else {
             throw ConnectionError.problem("The ChatGPT identity provider could not be verified.")
         }
         let jwks = try await jsonGET(address)
+        guard generation == requestGeneration else { throw CancellationError() }
         return try Self.verifyIdentity(token, clientID: clientID, nonce: nonce, keys: jwks["keys"] as? [[String: Any]] ?? [])
     }
     static func verifyIdentity(_ token: String, clientID: String, nonce: String?, keys: [[String: Any]]) throws -> [String: Any] {
@@ -825,6 +1086,78 @@ struct ChatGPTStore: Codable {
               nonce == nil || claims["nonce"] as? String == nonce else { throw invalid() }
         if let notBefore = claims["nbf"] as? Double, notBefore > Date().timeIntervalSince1970 + 60 { throw invalid() }
         return claims
+    }
+}
+
+// One bounded request owns its transport. The connection cancels these handles
+// synchronously on lock; no task can be created later on an invalidated session.
+private final class ChatGPTHTTPTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maximumBytes: Int
+    private let lock = NSLock()
+    private var result: Result<(Data, URLResponse), Error>?
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var transport: URLSession!
+    private var task: URLSessionDataTask!
+    // The URLSession delegate queue serializes buffer/response access.
+    private var buffer = Data()
+    private var response: URLResponse?
+
+    init(configuration: URLSessionConfiguration, request: URLRequest, maximumBytes: Int) {
+        self.maximumBytes = maximumBytes
+        super.init()
+        transport = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        task = transport.dataTask(with: request)
+        task.resume()
+    }
+    func value() async throws -> (Data, URLResponse) {
+        let value = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if let result { lock.unlock(); continuation.resume(with: result) }
+                else { self.continuation = continuation; lock.unlock() }
+            }
+        } onCancel: { self.cancel() }
+        try Task.checkCancellation()
+        return value
+    }
+    func cancel() {
+        task.cancel()
+        finish(.failure(CancellationError()))
+    }
+    private func finish(_ value: Result<(Data, URLResponse), Error>) {
+        lock.lock()
+        guard result == nil else { lock.unlock(); return }
+        result = value
+        let continuation = self.continuation; self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: value)
+        transport.finishTasksAndInvalidate()
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard response.expectedContentLength <= maximumBytes else {
+            completionHandler(.cancel)
+            finish(.failure(CredentialStoreError.problem("ChatGPT returned too much data. Try a smaller request.")))
+            return
+        }
+        self.response = response; completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard data.count <= maximumBytes - buffer.count else {
+            dataTask.cancel()
+            finish(.failure(CredentialStoreError.problem("ChatGPT returned too much data. Try a smaller request.")))
+            return
+        }
+        buffer.append(data)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
+        else if let response { finish(.success((buffer, response))) }
+        else { finish(.failure(URLError(.badServerResponse))) }
     }
 }
 
