@@ -641,7 +641,7 @@ struct JournalStorageSettings: View {
                         .font(TrailTypography.footnote)
                 }
             }
-            .formStyle(.grouped)
+            .trailGroupedForm()
             .navigationTitle("Storage & Privacy")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
         }

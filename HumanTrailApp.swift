@@ -18,7 +18,8 @@ struct HumanTrailApp: App {
     @StateObject private var security = JournalSecuritySession()
     var body: some Scene {
         WindowGroup(id: "journal") {
-            JournalSecurityGate(session: security, journal: journal, connection: chatGPT).font(TrailTypography.body)
+            JournalSecurityGate(session: security, journal: journal, connection: chatGPT)
+                .font(TrailTypography.body).tint(TrailPalette.actionAccent)
         }
             #if os(macOS)
             .defaultSize(width: 1100, height: 800)
@@ -777,7 +778,8 @@ struct EntryView: View {
     private var editorToolbar: some View {
         ViewThatFits(in: .horizontal) {
             toolbarRow(compact: false).fixedSize(horizontal: true, vertical: false)
-            toolbarRow(compact: true)
+            toolbarRow(compact: true).fixedSize(horizontal: true, vertical: false)
+            toolbarRow(compact: true, simplified: true)
         }
         .font(TrailTypography.toolbar)
         .buttonStyle(.borderless)
@@ -790,7 +792,7 @@ struct EntryView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func toolbarRow(compact: Bool) -> some View {
+    private func toolbarRow(compact: Bool, simplified: Bool = false) -> some View {
         HStack(spacing: compact ? TrailLayout.compactToolbarSpacing : TrailLayout.toolbarSpacing) {
             Button { showingDetails.toggle() } label: {
                 if compact {
@@ -870,57 +872,32 @@ struct EntryView: View {
                     .popover(isPresented: $showingInkSettings, arrowEdge: .top) { inkSettings }
                 }
 
-                Menu {
-                    Button("Choose Image Files", systemImage: "folder") { imageDestinationID = currentPageID; importingImages = true }
-                    Button("Choose from Photos", systemImage: "photo") { imageDestinationID = currentPageID; showingPhotos = true }
-                    Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
-                    Divider()
-                    Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
-                           systemImage: arrangingImages ? "checkmark" : "arrow.up.left.and.arrow.down.right") {
-                        arrangingImages.toggle()
-                        if !arrangingImages { selectedImage = nil }
-                    }.disabled(activePage.images.isEmpty)
-                    if let selectedImage, arrangingImages {
-                        Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
-                            removeImage(selectedImage)
+                if simplified {
+                    Menu {
+                        imageMenuActions
+                        Divider()
+                        Button("Undo Ink Change", systemImage: "arrow.uturn.backward") { undoInk += 1 }
+                            .disabled(arrangingImages)
+                        Divider()
+                        morePageActions(includeImageRemoval: false)
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                    }
+                    .help("Images, Undo and more page actions").accessibilityLabel("More Page Actions")
+                } else {
+                    Menu { imageMenuActions } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
+                        .help("Add, paste or arrange images").accessibilityLabel("Add Image")
+                    Button { undoInk += 1 } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
+                    }
+                    .disabled(arrangingImages).help("Undo drawing or erasing").accessibilityLabel("Undo Ink Change")
+                    if !compact {
+                        Menu { morePageActions() } label: {
+                            Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
                         }
+                        .help("More page actions").accessibilityLabel("More Page Actions")
                     }
-                } label: { toolbarLabel("Image", icon: "photo.badge.plus", compact: compact) }
-                .help("Add, paste or arrange images")
-                .accessibilityLabel("Add Image")
-
-                Button { undoInk += 1 } label: {
-                    Image(systemName: "arrow.uturn.backward").frame(width: compact ? TrailLayout.touchTarget : TrailLayout.wideIconWidth, height: TrailLayout.toolbarHeight)
-                }
-                .disabled(arrangingImages)
-                .help("Undo drawing or erasing")
-                .accessibilityLabel("Undo Ink Change")
-
-                if !compact {
-                Menu {
-                    #if os(iOS)
-                    Button(showAppleTools ? "Hide Apple Drawing Tools" : "Show Apple Drawing Tools",
-                           systemImage: "pencil.tip.crop.circle") {
-                        inputMode = .write
-                        arrangingImages = false
-                        showAppleTools.toggle()
-                    }
-                    Divider()
-                    #endif
-                    if let selectedImage, arrangingImages {
-                        Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
-                            removeImage(selectedImage)
-                        }
-                    }
-                    Button("Clear Ink…", systemImage: "eraser", role: .destructive) { confirmErase = true }
-                        .disabled(arrangingImages)
-                    Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) { confirmClearText = true }
-                        .disabled(activePage.bodyText.isEmpty)
-                    Divider()
-                    DeleteNoteButton(action: deleteNote)
-                } label: { Image(systemName: "ellipsis").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget) }
-                .help("More page actions")
-                .accessibilityLabel("More Page Actions")
                 }
             }
 
@@ -936,6 +913,46 @@ struct EntryView: View {
             .help("Create a new note")
             .accessibilityLabel("New Note")
         }
+    }
+
+    @ViewBuilder private var imageMenuActions: some View {
+        Button("Choose Image Files", systemImage: "folder") { imageDestinationID = currentPageID; importingImages = true }
+        Button("Choose from Photos", systemImage: "photo") { imageDestinationID = currentPageID; showingPhotos = true }
+        Button("Paste Image", systemImage: "doc.on.clipboard", action: pasteImages)
+        Divider()
+        Button(arrangingImages ? "Finish Arranging" : "Move & Resize Images",
+               systemImage: arrangingImages ? "checkmark" : "arrow.up.left.and.arrow.down.right") {
+            arrangingImages.toggle()
+            if !arrangingImages { selectedImage = nil }
+        }.disabled(activePage.images.isEmpty)
+        if let selectedImage, arrangingImages {
+            Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
+                removeImage(selectedImage)
+            }
+        }
+    }
+
+    @ViewBuilder private func morePageActions(includeImageRemoval: Bool = true) -> some View {
+        #if os(iOS)
+        Button(showAppleTools ? "Hide Apple Drawing Tools" : "Show Apple Drawing Tools",
+               systemImage: "pencil.tip.crop.circle") {
+            inputMode = .write
+            arrangingImages = false
+            showAppleTools.toggle()
+        }
+        Divider()
+        #endif
+        if includeImageRemoval, let selectedImage, arrangingImages {
+            Button("Remove Selected Image", systemImage: "trash", role: .destructive) {
+                removeImage(selectedImage)
+            }
+        }
+        Button("Clear Ink…", systemImage: "eraser", role: .destructive) { confirmErase = true }
+            .disabled(arrangingImages)
+        Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) { confirmClearText = true }
+            .disabled(activePage.bodyText.isEmpty)
+        Divider()
+        DeleteNoteButton(action: deleteNote)
     }
 
     @ViewBuilder private func toolbarLabel(_ title: String, icon: String, compact: Bool) -> some View {

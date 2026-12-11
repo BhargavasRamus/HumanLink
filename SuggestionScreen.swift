@@ -115,6 +115,7 @@ struct JournalSuggestionScreen: View {
     @State private var focus = ""
     @State private var importing = false
     @State private var panel: SuggestionPanel?
+    @FocusState private var pastedTextFocused: Bool
 
     init(journal: Journal, connection: ChatGPTConnection, automaticGrouping: Binding<Bool>, theme: TrailTheme,
          session: JournalSuggestionSession? = nil, openEntry: @escaping (UUID) -> Void) {
@@ -187,9 +188,10 @@ struct JournalSuggestionScreen: View {
                 .accessibilityLabel("Title for pasted source")
             TextEditor(text: $pastedText)
                 .font(TrailTypography.body).scrollContentBackground(.hidden)
+                .focused($pastedTextFocused)
                 .frame(minHeight: TrailLayout.suggestionTextHeight)
                 .padding(TrailLayout.collectionRowInset)
-                .background(theme.paper, in: RoundedRectangle(cornerRadius: TrailLayout.controlRadius))
+                .background { TrailInputSurface(theme: theme, focused: pastedTextFocused) }
                 .accessibilityLabel("Conversation or other text to use for suggestions")
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: TrailLayout.controlGap) { sourceButtons }.fixedSize(horizontal: true, vertical: false)
@@ -223,7 +225,7 @@ struct JournalSuggestionScreen: View {
                 HStack {
                     Label("Choose Sources", systemImage: "checklist")
                     Spacer()
-                    Text("\(session.selectedIDs.count) selected").font(TrailTypography.caption)
+                    Text("\(session.selectedIDs.count) selected").font(TrailTypography.caption).monospacedDigit()
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(TrailButtonStyle(theme: theme)).disabled(session.generating || session.importing)
             if !session.context.isEmpty {
@@ -233,10 +235,14 @@ struct JournalSuggestionScreen: View {
             TextField("A topic to focus on (optional)", text: $focus).textFieldStyle(.roundedBorder)
                 .disabled(session.generating).accessibilityLabel("Optional focus for suggestions")
             Button { panel = .connection } label: {
-                VStack(alignment: .leading, spacing: TrailLayout.toolbarSpacing) {
-                    Label("AI Connection", systemImage: "sparkles")
-                    Text(connection.connectionSummary).font(TrailTypography.caption)
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: TrailLayout.controlGap) {
+                    VStack(alignment: .leading, spacing: TrailLayout.toolbarSpacing) {
+                        Label("AI Connection", systemImage: "sparkles")
+                        Text(connection.connectionSummary).font(TrailTypography.caption)
+                            .foregroundStyle(TrailTheme.mutedInk).multilineTextAlignment(.leading)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(TrailTypography.caption).foregroundStyle(theme.accent)
+                }.padding(.vertical, TrailLayout.multilineControlPadding)
             }.buttonStyle(TrailButtonStyle(theme: theme)).disabled(session.generating || connection.busy)
             if connection.ready {
                 HStack(spacing: TrailLayout.controlGap) {
@@ -264,6 +270,7 @@ struct JournalSuggestionScreen: View {
                 Text("Choose Use Pasted Text to include the text above.").font(TrailTypography.footnote).foregroundStyle(theme.accent)
             }
         }
+        .padding(TrailLayout.panelPadding).background { TrailPanel(theme: theme) }
     }
 
     @ViewBuilder private var feedback: some View {
@@ -381,6 +388,7 @@ struct SuggestionDraftReview: View {
     let theme: TrailTheme
     let add: (JournalSuggestionDraft) -> Bool
     @State private var failed = false
+    @FocusState private var bodyFocused: Bool
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
@@ -394,9 +402,13 @@ struct SuggestionDraftReview: View {
                         Text("Ungrouped").tag(Optional<UUID>.none)
                         ForEach(groups) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    TextEditor(text: $draft.body).font(TrailTypography.body)
-                        .frame(height: TrailLayout.suggestionDraftHeight).accessibilityLabel("Draft note text")
-                    Text("\(draft.body.count) / 4,000 characters").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                    TextEditor(text: $draft.body).font(TrailTypography.body).scrollContentBackground(.hidden)
+                        .focused($bodyFocused)
+                        .padding(TrailLayout.collectionRowInset)
+                        .frame(height: TrailLayout.suggestionDraftHeight)
+                        .background { TrailInputSurface(theme: theme, focused: bodyFocused) }
+                        .accessibilityLabel("Draft note text")
+                    Text("\(draft.body.count) / 4,000 characters").font(TrailTypography.caption).monospacedDigit().foregroundStyle(TrailTheme.mutedInk)
                 }
                 if !draft.evidence.isEmpty {
                     Section("Supporting excerpts · kept with the note") {
@@ -410,7 +422,7 @@ struct SuggestionDraftReview: View {
                 }
                 if failed { Text("The draft could not be added. Try again after reopening your journal.").foregroundStyle(TrailPalette.error) }
             }
-            .formStyle(.grouped).scrollContentBackground(.hidden).background(theme.paper)
+            .trailGroupedForm(theme: theme)
             .navigationTitle(draft.isStarter ? "Start a Page" : "Review Draft")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

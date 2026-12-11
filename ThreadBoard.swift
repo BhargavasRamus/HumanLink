@@ -340,7 +340,7 @@ private struct ThreadComposer: View {
                     if let issue { Text(issue).foregroundStyle(TrailPalette.error) }
                 }
             }
-            .formStyle(.grouped).navigationTitle(existing == nil ? "New Thread" : "Confirm Connection")
+            .trailGroupedForm(theme: theme).navigationTitle(existing == nil ? "New Thread" : "Confirm Connection")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -409,7 +409,7 @@ private struct ThreadEditor: View {
                         journal.removeThread(thread.id); dismiss()
                     }
                 }
-            }.formStyle(.grouped).navigationTitle("Edit Thread")
+            }.trailGroupedForm().navigationTitle("Edit Thread")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {

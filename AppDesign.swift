@@ -67,6 +67,7 @@ struct TrailThemePalette {
 }
 
 enum TrailPalette {
+    static let actionAccent = Color(red: 123.0 / 255, green: 48.0 / 255, blue: 72.0 / 255)
     static let primaryText = Color(red: 0.22, green: 0.14, blue: 0.09)
     static let secondaryText = Color(red: 0.36, green: 0.26, blue: 0.18)
     static let error = Color(red: 0.72, green: 0.15, blue: 0.12)
@@ -106,12 +107,12 @@ enum TrailPalette {
         surface: Color(red: 0.867, green: 0.816, blue: 0.737),
         corner: Color(red: 0.941, green: 0.906, blue: 0.843),
         paper: Color(red: 0.984, green: 0.973, blue: 0.941),
-        accent: Color(red: 0.48, green: 0.18, blue: 0.12))
+        accent: actionAccent)
     static let expeditionDesk = TrailThemePalette(
         surface: Color(red: 0.788, green: 0.741, blue: 0.659),
         corner: Color(red: 0.894, green: 0.863, blue: 0.796),
         paper: Color(red: 0.961, green: 0.949, blue: 0.914),
-        accent: Color(red: 0.17, green: 0.31, blue: 0.25))
+        accent: actionAccent)
 
     static func writing(_ color: WritingColor) -> Color {
         switch color {
@@ -151,6 +152,8 @@ enum TrailLayout {
     static let homeFolioWidth: CGFloat = 24
     static let controlRadius: CGFloat = 10
     static let controlBorderWidth: CGFloat = 0.75
+    static let focusBorderWidth: CGFloat = 1.5
+    static let multilineControlPadding: CGFloat = 10
     static let controlIconSize: CGFloat = 30
     static let controlIconRadius: CGFloat = 8
     static let controlHorizontalPadding: CGFloat = 14
@@ -282,6 +285,22 @@ struct TrailPanel: View {
     }
 }
 
+struct TrailInputSurface: View {
+    let theme: TrailTheme
+    var focused = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: TrailLayout.controlRadius, style: .continuous)
+            .fill(theme.paper)
+            .overlay {
+                RoundedRectangle(cornerRadius: TrailLayout.controlRadius, style: .continuous)
+                    .strokeBorder(focused ? theme.accent : TrailTheme.ink.opacity(TrailPalette.controlBorderOpacity),
+                                  lineWidth: focused ? TrailLayout.focusBorderWidth : TrailLayout.controlBorderWidth)
+            }
+            .allowsHitTesting(false)
+    }
+}
+
 struct TrailButtonStyle: ButtonStyle {
     let theme: TrailTheme
     var prominent = false
@@ -317,6 +336,10 @@ struct TrailButtonStyle: ButtonStyle {
 }
 
 extension View {
+    func trailGroupedForm(theme: TrailTheme = .fieldJournal) -> some View {
+        self.formStyle(.grouped).scrollContentBackground(.hidden).background(theme.paper)
+    }
+
     @ViewBuilder func trailEditorGlass() -> some View {
         if #available(macOS 26.0, iOS 26.0, *) {
             self.glassEffect(.regular, in: Capsule())

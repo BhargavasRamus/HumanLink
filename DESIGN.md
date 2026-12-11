@@ -34,7 +34,7 @@ UI accessibility scaling does not change a journal's paper coordinates or stored
 
 ## Colors
 
-`TrailPalette` is the single source for color values. Use `theme.accent` for actions and selection, `primaryText` for reading, and `secondaryText` for supporting information. Status colors carry meaning and accompany text. Writing colors are user-selected ink, not UI status indicators.
+`TrailPalette` is the single source for color values. Both appearances share the burgundy action accent (`#7B3048`); standalone dialogs use the same tint. Use `theme.accent` for actions and selection, `primaryText` for reading, and `secondaryText` for supporting information. Status colors carry meaning and accompany text. Writing colors are user-selected ink, not UI status indicators.
 
 | Role | Value |
 | --- | --- |
@@ -54,8 +54,8 @@ UI accessibility scaling does not change a journal's paper coordinates or stored
 
 | Theme | Surface | Corner | Paper | Accent |
 | --- | --- | --- | --- | --- |
-| Field Journal | `#DDD0BC` | `#F0E7D7` | `#FBF8F0` | `#7A2E1F` |
-| Expedition Desk | `#C9BDA8` | `#E4DCCB` | `#F5F2E9` | `#2B4F40` |
+| Field Journal | `#DDD0BC` | `#F0E7D7` | `#FBF8F0` | `#7B3048` |
+| Expedition Desk | `#C9BDA8` | `#E4DCCB` | `#F5F2E9` | `#7B3048` |
 
 Available ink colors are Brown (`#996633`), Black (`#000000`), Blue (`#1F4AAB`), Red (`#B8261F`), Green (`#296E45`) and Yellow (`#F0B014`). Pencil and highlighter transparency comes from the selected writing tool.
 
@@ -69,7 +69,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Toolbar side padding | 8 pt | Shared on both sides |
 | Toolbar gaps | 6 pt wide; 2 pt compact | Wide labels collapse to recognizable icons |
 | Compact touch targets | At least 44 x 44 pt | Keep accessible names for icon-only controls |
-| Toolbar order | Note details, pages, Read/Write/Type, editing tools, new note | Read hides editing tools; compact mode uses a labeled Read menu and omits More |
+| Toolbar order | Note details, pages, Read/Write/Type, editing tools, new note | Read hides editing tools. Narrow editing layouts move Images, Undo and secondary actions into More while retaining 44 pt targets |
 | Note details | Popover anchored to the title/document button | Title, question, group and AI grouping appear only when opened |
 | Writing settings | Popover anchored to the pen button | Tool, color and thickness appear only when opened |
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
@@ -100,7 +100,9 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Home | 28 pt inset, 30 pt section gaps, 18 pt note-row padding | Latest pages share one panel; actions stack on narrow screens |
 | Buttons | 10 pt continuous corner, at least 44 pt high | Filled accent for primary actions; quiet border or hover tint for secondary actions |
 | Sidebar | Paper overlay at 42% opacity | Focused search gets an accent border; selected collection keeps its tinted background |
-| Standard dialogs | 500 pt width, minimum 520 pt height on Mac | Native grouped forms; mobile dialogs adapt to the available width |
+| Standard dialogs | 500 pt width, minimum 520 pt height on Mac | Native grouped forms on opaque warm paper; mobile dialogs adapt to the available width |
+| Input areas | 10 pt continuous corner; 0.75 pt ink border, 1.5 pt burgundy focus border | Source and draft editors use the shared paper surface and retain their accessible labels |
+| Multiline action rows | 10 pt vertical inset | Connection summaries wrap; a chevron identifies navigation |
 
 ## Interaction rules
 
@@ -142,3 +144,9 @@ Cache typed-page measurement only within each editor, keyed by the actual text, 
 Existing notes open in **Read**. **New Note** and **Start Writing** open in **Write** so intentional capture is ready immediately. Reopening any saved note, including a blank one, returns to Read. Add Page intentionally enables Write on the new sheet; navigating existing sheets keeps the selected mode. The Read/Write/Type picker is the single mode control: Read allows scrolling while ink input is disabled; Write enables ink; Type enables the text editor. Switching modes keeps the paper coordinates and scroll container unchanged.
 
 Read disables drawing at both the SwiftUI gesture layer and the native PencilKit canvas. Image positioning and image paste/import are inactive. The text editor and keyboard are removed, Apple drawing tools close, and note details display a read-only summary with an explicit Edit Note action. Editing controls appear only in Write or Type. Ink Undo and Clear remain available in both editing modes. Mode changes retain ink Undo history. Pending image imports cannot modify a note after returning to Read.
+
+## Feature-screen consistency
+
+Settings for AI connections, groups, storage, board notes and threads use the shared grouped-form paper surface and action tint. Supporting explanations use secondary text and native section footers where practical. Connection creation has a clear burgundy primary action; destructive connection removal stays explicitly red. API-key fields remain secure and distinguish an optional replacement key from a required new key.
+
+Suggestions separates source input and draft setup into matching paper panels. Source and draft text areas show a quiet border and a burgundy focus border. The provider/account/model summary stays readable in its own navigation row. Selection and character counts use monospaced digits. The latest compact editor fallback gathers Images, Undo and page actions in More without shrinking touch targets or moving paper coordinates.

@@ -405,6 +405,7 @@ struct JournalRecovery: View {
 extension View {
     func trailDialog(width: CGFloat = TrailLayout.dialogWidth, height: CGFloat = TrailLayout.dialogHeight) -> some View {
         self.font(TrailTypography.body).foregroundStyle(TrailTheme.ink).preferredColorScheme(.light)
+            .tint(TrailPalette.actionAccent)
             .modifier(TrailPrivacyShield(theme: .fieldJournal))
         #if os(macOS)
             .frame(minWidth: width, idealWidth: width, minHeight: height)

@@ -341,7 +341,7 @@ struct BoardNoteComposer: View {
                 if !draft.isNew {
                     Button("Delete Board Note", role: .destructive) { remove(); dismiss() }
                 }
-            }.formStyle(.grouped)
+            }.trailGroupedForm()
                 .navigationTitle(draft.isNew ? "Add Board Note" : "Edit Board Note")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }

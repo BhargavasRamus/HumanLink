@@ -17,15 +17,18 @@ struct AIConnectionSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Use your own AI account") {
+                Section {
                     Picker("Provider", selection: Binding(get: { connection.provider }, set: {
                         automatic = false
                         connection.selectProvider($0)
                     })) {
                         ForEach(AIProvider.allCases) { Text($0.name).tag($0) }
                     }.disabled(connection.busy)
+                } header: {
+                    Text("Your AI account")
+                } footer: {
                     Text("Suggestions, AI grouping and thread recommendations use this provider and connection. Switching accounts or providers pauses automatic grouping until you enable it again.")
-                        .font(TrailTypography.footnote)
+                        .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                 }
                 if connection.provider == .chatGPT { chatGPTAccount } else { apiAccount }
                 if connection.ready {
@@ -42,12 +45,17 @@ struct AIConnectionSettings: View {
                         Button("Refresh Models") { Task { await connection.refreshModels() } }.disabled(connection.busy)
                     }
                 }
-                Section("AI features") {
+                Section {
                     Toggle("Automatically group ungrouped notes", isOn: $automatic).disabled(!connection.ready || connection.busy)
-                    Text("Grouping sends the current note's title, question, typed text and group names to \(connection.dataRecipient). Find AI Connections also sends candidate notes' text. Suggestions sends only the excerpts you select, the optional focus and group names. Photos and handwriting are excluded.")
-                        .font(TrailTypography.footnote)
-                    Text("Sign-in and API keys do not import chat history. You review journal drafts and thread recommendations before accepting them. Starter prompts work without an AI connection.")
-                        .font(TrailTypography.footnote)
+                } header: {
+                    Text("AI features")
+                } footer: {
+                    VStack(alignment: .leading, spacing: TrailLayout.toolbarSpacing) {
+                        Text("Grouping sends the current note's title, question, typed text and group names to \(connection.dataRecipient). Find AI Connections also sends candidate notes' text. Suggestions sends only the excerpts you select, the optional focus and group names. Photos and handwriting are excluded.")
+                            .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
+                        Text("Sign-in and API keys do not import chat history. You review journal drafts and thread recommendations before accepting them. Starter prompts work without an AI connection.")
+                            .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
+                    }.foregroundStyle(TrailTheme.mutedInk)
                 }
                 if connection.busy { Section { ProgressView("Connecting…") } }
                 if let issue = connection.issue {
@@ -57,7 +65,7 @@ struct AIConnectionSettings: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .trailGroupedForm()
             .navigationTitle("AI Connections")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
             .sheet(item: $editing) { route in
@@ -77,7 +85,7 @@ struct AIConnectionSettings: View {
     private var chatGPTAccount: some View {
         Section("ChatGPT account sign-in") {
             Text("Sign in and authorize eligible ChatGPT plan usage. HumanTrail receives an authorization token; it does not receive your password.")
-                .font(TrailTypography.footnote)
+                .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
             if !connection.accounts.isEmpty {
                 Picker("Signed-in account", selection: Binding(get: { connection.activeID ?? "" }, set: {
                     automatic = false; connection.selectAccount($0)
@@ -88,7 +96,8 @@ struct AIConnectionSettings: View {
             Text(connection.ready ? "ChatGPT plan usage authorized" : "Not connected for plan usage")
                 .foregroundStyle(connection.ready ? TrailPalette.success : TrailPalette.secondaryText)
             #if os(macOS)
-            Button("Continue with ChatGPT") { connection.connect() }.disabled(connection.busy)
+            Button("Continue with ChatGPT") { connection.connect() }
+                .buttonStyle(TrailButtonStyle(theme: .fieldJournal, prominent: true)).disabled(connection.busy)
             if !connection.accounts.isEmpty {
                 Button("Add ChatGPT Account") { connection.connect(newAccount: true) }.disabled(connection.busy)
                 Button("Sign Out of ChatGPT") { automatic = false; Task { await connection.disconnect() } }.disabled(connection.busy)
@@ -96,14 +105,14 @@ struct AIConnectionSettings: View {
             if connection.signingIn { Button("Cancel Sign-in") { connection.cancelSignIn() } }
             #else
             Text("ChatGPT browser sign-in is available on Mac. You can connect an API key for Gemini, Claude, OpenAI or another compatible provider on this device.")
-                .font(TrailTypography.footnote)
+                .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
             #endif
             Link("Manage ChatGPT usage and access", destination: AIProvider.chatGPT.keyURL!)
         }
     }
 
     private var apiAccount: some View {
-        Section("\(connection.provider.name) connections") {
+        Section {
             if !accounts.isEmpty {
                 Picker("Account / project connection", selection: Binding(get: { connection.selectedAPIAccount?.id }, set: { id in
                     guard let id else { return }; automatic = false; connection.selectAPIAccount(id)
@@ -112,18 +121,23 @@ struct AIConnectionSettings: View {
                     ForEach(accounts) { Text($0.label).tag(Optional($0.id)) }
                 }.disabled(connection.busy)
             }
-            Text("Use an API key from your own provider account or project. API billing and limits belong to that key's owner. A Gemini or Claude chat subscription alone does not connect API access.")
-                .font(TrailTypography.footnote)
             if let account = connection.selectedAPIAccount {
                 LabeledContent("Connection name", value: account.label)
                 LabeledContent("Model", value: account.model)
                 if account.provider == .compatible { LabeledContent("API base URL", value: account.baseURL) }
                 Text("API key saved in this device's Keychain").font(TrailTypography.footnote).foregroundStyle(TrailPalette.success)
                 Button("Edit Connection") { editing = AIAccountEditorRoute(provider: account.provider, account: account) }.disabled(connection.busy)
-                Button("Remove Connection", role: .destructive) { removing = account }.disabled(connection.busy)
+                Button("Remove Connection", role: .destructive) { removing = account }
+                    .foregroundStyle(TrailPalette.error).tint(TrailPalette.error).disabled(connection.busy)
             }
-            Button("Add \(connection.provider.name) Connection") { editing = AIAccountEditorRoute(provider: connection.provider) }.disabled(connection.busy)
+            Button("Add \(connection.provider.name) Connection") { editing = AIAccountEditorRoute(provider: connection.provider) }
+                .buttonStyle(TrailButtonStyle(theme: .fieldJournal, prominent: true)).disabled(connection.busy)
             if let link = connection.provider.keyURL { Link("Open \(connection.provider.name) API Keys", destination: link) }
+        } header: {
+            Text("\(connection.provider.name) connections")
+        } footer: {
+            Text("Use an API key from your own provider account or project. API billing and limits belong to that key's owner. A Gemini or Claude chat subscription alone does not connect API access.")
+                .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
         }
     }
 }
@@ -157,15 +171,24 @@ struct AIAccountEditor: View {
                 Section("Your \(provider.name) connection") {
                     TextField("Account / project name", text: $label)
                         .accessibilityHint("A name you choose to identify this API connection")
-                    SecureField(account == nil ? "API key" : "New API key (leave blank to keep saved key)", text: $key)
+                    SecureField(account == nil ? "API key" : "New API key", text: $key)
+                        .autocorrectionDisabled()
+                        .accessibilityHint(account == nil ? "API key for this provider connection" : "Leave blank to keep the saved API key")
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    if account != nil {
+                        Text("Leave New API key blank to keep your saved key.")
+                            .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                    }
                     if provider == .compatible {
                         TextField("HTTPS API base URL", text: $baseURL)
                             .autocorrectionDisabled().textContentType(.URL)
                         Text("Use an OpenAI-compatible Chat Completions endpoint. The key and your selected text will be sent to this host.")
-                            .font(TrailTypography.footnote)
+                            .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                     }
                     Text("The connection name is a label you choose. The API key determines the provider account/project used for billing; HumanTrail cannot verify the owner's email from a key.")
-                        .font(TrailTypography.footnote)
+                        .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                 }
                 Section("Model for this connection") {
                     TextField("Exact model ID", text: $model).autocorrectionDisabled()
@@ -179,16 +202,16 @@ struct AIAccountEditor: View {
                         }
                     }
                     Text("Fetching models sends the API key to this provider, without journal text. You can also enter a model ID manually and save while offline.")
-                        .font(TrailTypography.footnote)
+                        .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                 }
                 Section {
                     Text("The key, model and connection name stay together in this device's Keychain. They are not synced with journal data. Requests use only the selected connection; there is no automatic fallback to another account or provider.")
-                        .font(TrailTypography.footnote)
+                        .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                     if let url = provider.keyURL { Link("Manage \(provider.name) API keys and access", destination: url) }
                 }
                 if let issue { Section("Connection status") { Text(issue).foregroundStyle(TrailPalette.error) } }
             }
-            .formStyle(.grouped)
+            .trailGroupedForm()
             .navigationTitle(account == nil ? "Add AI Connection" : "Edit AI Connection")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

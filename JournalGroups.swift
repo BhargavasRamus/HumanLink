@@ -97,7 +97,7 @@ struct JournalGroupManager: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .trailGroupedForm()
             .navigationTitle("Journal Groups")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
             .sheet(item: $editing) { group in GroupNameEditor(journal: journal, group: group) }
@@ -131,7 +131,7 @@ private struct GroupNameEditor: View {
                 TextField("Group name", text: $name).onSubmit(save)
                 if let issue { Text(issue).foregroundStyle(TrailPalette.error).font(TrailTypography.footnote) }
             }
-            .formStyle(.grouped).navigationTitle("Rename Group")
+            .trailGroupedForm().navigationTitle("Rename Group")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
