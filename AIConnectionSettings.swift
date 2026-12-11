@@ -31,6 +31,16 @@ struct AIConnectionSettings: View {
                         .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                 }
                 if connection.provider == .chatGPT { chatGPTAccount } else { apiAccount }
+                Section {
+                    Text(connection.sharingStatus)
+                        .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
+                    Button("Check Shared Connections") { connection.refreshSharedConnections() }.disabled(connection.busy)
+                } header: {
+                    Text("Across your devices")
+                } footer: {
+                    Text("API keys, connection names and models use iCloud Keychain in signed builds. Choose an imported API connection before its first use. ChatGPT shares its account registration; authorization sessions remain on each device. Journal sync is separate.")
+                        .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
+                }
                 if connection.ready {
                     Section("Active connection") {
                         Text(connection.connectionSummary).font(TrailTypography.subheadline).textSelection(.enabled)
@@ -77,7 +87,7 @@ struct AIConnectionSettings: View {
                     removing = nil
                 }
                 Button("Cancel", role: .cancel) { removing = nil }
-            } message: { Text("The saved API key for \(removing?.label ?? "this connection") will be removed from this device. You can revoke the key in your provider account.") }
+            } message: { Text("The saved API key for \(removing?.label ?? "this connection") will be removed from this device and from shared connections when Keychain sharing is available. You can revoke the key in your provider account.") }
             .task { if connection.provider == .chatGPT { await connection.refreshModels() } }
         }.trailDialog()
     }
@@ -104,7 +114,7 @@ struct AIConnectionSettings: View {
             }
             if connection.signingIn { Button("Cancel Sign-in") { connection.cancelSignIn() } }
             #else
-            Text("ChatGPT browser sign-in is available on Mac. You can connect an API key for Gemini, Claude, OpenAI or another compatible provider on this device.")
+            Text("ChatGPT account registrations can appear through iCloud Keychain, but ChatGPT authorization on iPhone and iPad is not implemented yet. A shared registration alone cannot use plan credits. Gemini, Claude, OpenAI and compatible API keys work on this device.")
                 .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
             #endif
             Link("Manage ChatGPT usage and access", destination: AIProvider.chatGPT.keyURL!)
@@ -125,7 +135,7 @@ struct AIConnectionSettings: View {
                 LabeledContent("Connection name", value: account.label)
                 LabeledContent("Model", value: account.model)
                 if account.provider == .compatible { LabeledContent("API base URL", value: account.baseURL) }
-                Text("API key saved in this device's Keychain").font(TrailTypography.footnote).foregroundStyle(TrailPalette.success)
+                Text("API key saved securely in Keychain").font(TrailTypography.footnote).foregroundStyle(TrailPalette.success)
                 Button("Edit Connection") { editing = AIAccountEditorRoute(provider: account.provider, account: account) }.disabled(connection.busy)
                 Button("Remove Connection", role: .destructive) { removing = account }
                     .foregroundStyle(TrailPalette.error).tint(TrailPalette.error).disabled(connection.busy)
@@ -205,7 +215,7 @@ struct AIAccountEditor: View {
                         .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                 }
                 Section {
-                    Text("The key, model and connection name stay together in this device's Keychain. They are not synced with journal data. Requests use only the selected connection; there is no automatic fallback to another account or provider.")
+                    Text("The key, model and connection name stay together in Keychain. Signed builds also share them through iCloud Passwords & Keychain, separately from journal sync. Requests use only the selected connection; there is no automatic fallback to another account or provider.")
                         .font(TrailTypography.footnote).foregroundStyle(TrailTheme.mutedInk)
                     if let url = provider.keyURL { Link("Manage \(provider.name) API keys and access", destination: url) }
                 }

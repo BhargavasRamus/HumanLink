@@ -1,0 +1,8 @@
+// Personal Team trial: Keychain Sharing without the paid CloudKit capability.
+// Supply DEVELOPMENT_TEAM in Xcode or on the xcodebuild command line.
+CODE_SIGNING_ALLOWED = YES
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_ENTITLEMENTS = HumanTrail-trial.entitlements
+INFOPLIST_KEY_HumanTrailICloudEnabled = NO
+INFOPLIST_KEY_HumanTrailAISharingEnabled = YES
+INFOPLIST_KEY_HumanTrailAIKeychainGroup = $(AppIdentifierPrefix)private.humantrail.ai-connections

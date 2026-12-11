@@ -4,7 +4,7 @@ The app includes release builds, app icons, a privacy manifest, encrypted journa
 
 ## Try the local Mac build
 
-Run `./Scripts/run-local.sh` to build and launch **HumanTrail Local**. It uses the `LOCAL_DEVELOPMENT` compile condition, a separate bundle ID and journal directory, and dedicated Mac login Keychain items. Shipping configurations exclude the local Keychain providers. The script signs the local app ad hoc and does not request production entitlements or enable iCloud.
+Run `./Scripts/run-local.sh` to build and launch **HumanTrail Local**. It uses the `LOCAL_DEVELOPMENT` compile condition, a separate bundle ID and journal directory, and dedicated Mac login Keychain items. Shipping configurations exclude the local Keychain providers. By default the script signs the local app ad hoc and leaves sharing unavailable. With `--team TEAMID`, it uses `Trial.xcconfig` for a signed Keychain Sharing trial and preserves the local credentials; journal CloudKit stays disabled. See the free Personal Team instructions in `README.md`.
 
 Three sample notes and two sample connections are added only to a fresh local journal. The yellow sample suggestion is fixture data for checking the approval flow, rather than the result of an AI request. Local edits and approvals persist between launches. Rebuilding may cause macOS to ask for access to this build's login Keychain items.
 
@@ -61,3 +61,9 @@ Use a disposable Apple Account and synthetic notes on a signed Mac and physical 
 7. Exercise long journals and large photos while profiling memory on the oldest supported device. Confirm file-backed bodies and one-record pages prevent accumulation, and that native image/ink renderers stay responsive. Local migration reads are capped at 256 MB; preserve a larger legacy archive for a staged migration rather than overriding it.
 
 Record device/OS/build identifiers and outcomes in release evidence. Do not mark these checks passed based on the unsigned regression suite.
+
+## Shared AI connection verification
+
+Build the Mac trial with `Scripts/run-local.sh --build-only --team TEAMID` and iPhone with `Scripts/build-iphone-trial.sh --team TEAMID`. Sign both with the same team, use the same Apple Account, and enable iCloud Passwords & Keychain. Confirm the signed entitlements contain the identical AI sharing group. Verify a pre-existing local trial connection appears after unlock without exporting any credentials. On another signed device, verify an API key, label, model and endpoint arrive together, remain unselected until chosen, and can make a request. Rotate and remove a test key; repeat with one device offline, delayed Keychain delivery, lock/unlock, a Keychain permission failure and an Apple Account change. A local save must survive cloud unavailability, and removal must not fall back to another connection.
+
+ChatGPT registration arrival must show an account without claiming plan authorization. Confirm Mac reauthorization reuses that issued client ID, preserves the local host ID, rejects a different verified subject, and retains the other device's independent session. iPhone/iPad ChatGPT authorization remains unimplemented and must stay labeled accordingly. No access/refresh/ID token or host ID may appear in a shared record. These hardware/provisioning checks remain required; unsigned Mac and iOS Simulator builds only validate compilation and the synthetic reconciliation tests.

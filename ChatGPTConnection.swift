@@ -26,20 +26,20 @@ struct ChatGPTModel: Identifiable {
     var name: String
 }
 
-private struct ChatGPTTokens: Codable {
+struct ChatGPTTokens: Codable {
     var accessToken: String
     var refreshToken: String?
     var idToken: String?
     var expiresAt: Date
     var scopes: [String]
 }
-private struct ChatGPTRegistration: Codable {
+struct ChatGPTRegistration: Codable {
     var clientID: String
     var subject: String?
     var email: String?
     var tokens: ChatGPTTokens?
 }
-private struct ChatGPTStore: Codable {
+struct ChatGPTStore: Codable {
     var hostID = "urn:uuid:\(UUID().uuidString.lowercased())"
     var registrations: [ChatGPTRegistration] = []
     var selectedID: String?
@@ -48,6 +48,7 @@ private struct ChatGPTStore: Codable {
     var apiCredentials: [AIProviderCredential]?
     var selectedAPIAccounts: [String: UUID]?
     var chatGPTModels: [String: String]?
+    var sharedProfiles: [SharedAIRecord]?
 }
 
 @MainActor protocol JournalPrivateConnection: AnyObject {
@@ -66,6 +67,7 @@ private struct ChatGPTStore: Codable {
     @Published private(set) var busy = false
     @Published private(set) var signingIn = false
     @Published private(set) var issue: String?
+    @Published private(set) var sharingStatus = "Connection sharing is unavailable in this unsigned build. Sign both devices with the same Apple Personal Team or developer team."
     private var store = ChatGPTStore()
     private var signInTask: Task<Void, Never>?
     #if os(macOS)
@@ -76,6 +78,8 @@ private struct ChatGPTStore: Codable {
     private let providerSessionFactory: () -> URLSession
     private var requestGeneration = UUID()
     private let credentials: any ConnectionCredentialStore
+    private let sharedCredentials: (any SharedAICredentialStore)?
+    private let syncNow: () -> Date
     private let storageURL: URL?
     private var credentialsLoaded = false
     private var privacyLocked = false
@@ -118,9 +122,12 @@ private struct ChatGPTStore: Codable {
     }
 
     init(credentials: any ConnectionCredentialStore = ConnectionKeychain(), legacyURL: URL? = ChatGPTConnection.defaultLegacyURL,
+         sharedCredentials: (any SharedAICredentialStore)? = SharedAIKeychain.configured(), syncNow: @escaping () -> Date = Date.init,
          deferOpening: Bool = false, providerSession: URLSession? = nil, chatGPTSession: URLSession? = nil,
          providerSessionFactory: @escaping () -> URLSession = AIProviderClient.makeSession) {
         self.credentials = credentials
+        self.sharedCredentials = sharedCredentials
+        self.syncNow = syncNow
         self.providerSessionFactory = providerSessionFactory
         self.providerSession = providerSession ?? providerSessionFactory()
         storageURL = legacyURL
@@ -179,6 +186,7 @@ private struct ChatGPTStore: Codable {
             }
             credentialsLoaded = true
             issue = nil
+            synchronizeConnections()
         } catch {
             credentialsLoaded = false
             issue = "The saved AI connections could not be opened. \(error.localizedDescription)"
@@ -199,11 +207,51 @@ private struct ChatGPTStore: Codable {
     private func persist() throws {
         guard credentialsLoaded else { throw ConnectionError.problem("Unlock this device and retry the secure AI connection.") }
         store.selectedID = activeID
+        store = try SharedAIConnections.recordLocalChanges(store, now: syncNow())
         let data = try JSONEncoder().encode(store)
         try credentials.write(data)
         guard try credentials.read() == data else { throw ConnectionError.problem("The AI connection could not be saved securely.") }
+        // Local persistence succeeds independently of delayed or unavailable iCloud delivery.
+        synchronizeConnections()
         updateAccounts()
     }
+    func refreshSharedConnections() {
+        guard !busy, !privacyLocked else { return }
+        reloadCredentials()
+        models = []
+    }
+
+    private func synchronizeConnections() {
+        guard credentialsLoaded, let sharedCredentials else { return }
+        do {
+            // Capture edits before the first cloud read. Recovery must retain
+            // their original revisions rather than republish old keys as new.
+            let checkpoint = try SharedAIConnections.recordLocalChanges(store, now: syncNow())
+            let checkpointData = try JSONEncoder().encode(checkpoint)
+            try credentials.write(checkpointData)
+            guard try credentials.read() == checkpointData else { throw CredentialStoreError.problem("The local connection revision could not be saved securely.") }
+            store = checkpoint
+            let remote = try sharedCredentials.readAll()
+            let merged = try SharedAIConnections.reconcile(local: store, remote: remote, now: syncNow())
+            let records = merged.sharedProfiles ?? []
+            // Checkpoint revisions before publishing, so failed uploads retry without
+            // turning an old local snapshot into a newer edit on the next launch.
+            let data = try JSONEncoder().encode(merged)
+            try credentials.write(data)
+            guard try credentials.read() == data else { throw CredentialStoreError.problem("The merged connections could not be saved securely.") }
+            store = merged
+            activeID = store.selectedID
+            for record in records where !remote.contains(record) {
+                try sharedCredentials.write(record)
+            }
+            try sharedCredentials.prune(keeping: records)
+            // Keychain accepts a local write before iCloud delivers it elsewhere.
+            sharingStatus = "Shared Keychain is available. Connections are checked when you unlock or refresh. Enable iCloud Passwords & Keychain on both devices; delivery can take time."
+        } catch {
+            sharingStatus = "Connection sharing is waiting. Your saved local connections are kept. \(error.localizedDescription)"
+        }
+    }
+
     func selectAccount(_ id: String) {
         guard !busy, provider == .chatGPT, store.registrations.contains(where: { $0.clientID == id }) else { return }
         let previous = store, previousID = activeID, previousModel = selectedModel, previousModels = models
@@ -377,6 +425,7 @@ private struct ChatGPTStore: Codable {
                 ]
                 if previous == nil { parameters["agent_name_hint"] = "The Human Trail" }
                 if let hint = previous?.tokens?.idToken { parameters["id_token_hint"] = hint }
+                if let email = previous?.email { parameters["login_hint"] = email }
                 components.queryItems = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
                 guard let url = components.url, NSWorkspace.shared.open(url) else {
                     throw ConnectionError.problem("The sign-in browser could not be opened.")

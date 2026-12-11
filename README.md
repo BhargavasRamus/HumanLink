@@ -98,7 +98,7 @@ For Gemini, Claude, OpenAI API or another provider, choose **Add Connection**, g
 
 An API connection name is a user-supplied label, not a verified email identity. The key determines the provider account/project, billing and quota. These API connections do not reuse Gemini/Claude chat-app subscription sessions. Create separate named connections for personal and work accounts. Each keeps its own key, model and endpoint; switching never borrows another account's credentials. Editing a connection can retain or replace its key. Removing the selected connection leaves AI disconnected, even when another key is saved. There is no automatic fallback to another provider.
 
-Credentials, selected accounts, provider choice and model preferences are verified on save in the existing device-only Keychain item and are excluded from journal/iCloud storage. Locking cancels provider requests and clears in-memory connection details. Failed or cancelled requests cannot apply stale results. Network redirects are rejected before credentials can be forwarded. OpenAI requests include `store: false`; processing and billing for other providers follow their account settings and terms.
+Credentials, selected accounts, provider choice and model preferences are verified on save in the existing device-only Keychain item and are excluded from journal storage. Signed builds additionally share API keys and stable ChatGPT registrations through iCloud Keychain, as described below. Locking cancels provider requests and clears in-memory connection details. Failed or cancelled requests cannot apply stale results. Network redirects are rejected before credentials can be forwarded. OpenAI requests include `store: false`; processing and billing for other providers follow their account settings and terms.
 
 Switching providers/accounts pauses automatic grouping; enable it explicitly for the new connection. Grouping sends the current note's title, question, typed text and group names, and leaves manually assigned groups unchanged. AI can choose an existing group or suggest a new one. Photos and handwriting are excluded from all AI requests.
 
@@ -162,3 +162,22 @@ env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXP
 ```
 
 Runs store data under the app's Application Support folder. The photo is copied into the local journal rather than modified in the Photos library. Draw on a physical iPad to assess Pencil feel and pressure behavior; Simulator can't verify hardware.
+
+## AI connections across devices
+
+Signed Mac and iPhone/iPad builds use the same `$(AppIdentifierPrefix)private.humantrail.ai-connections` Keychain Sharing group. Enable iCloud Passwords & Keychain with the same Apple Account on both devices. API keys, connection names, models and custom endpoints travel together, independently of journal CloudKit sync. Connections are checked on journal unlock and with **AI Connections > Check Shared Connections**. Keychain writes are local acknowledgements; arrival on another device can take time. A newly imported API connection must be explicitly selected before first use; importing never switches the billed provider. Key rotation and removal propagate, and deletion markers prevent an unchanged offline copy from restoring a removed key. Offline edits to different connections merge; concurrent edits to the same connection use timestamp/revision ordering.
+
+ChatGPT shares the saved issued client ID, verified subject, email and model. It deliberately does **not** share access/refresh/ID tokens or copy the device's host ID. Each Mac authorizes its own renewable session against that existing registration, validating the returned identity before saving. ChatGPT browser authorization on iPhone/iPad is still unimplemented, so a shared ChatGPT registration alone cannot make plan requests there. Use an API connection for working cross-device AI today. This follows [OpenAI's account/session guidance](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), including rotating refresh-token coordination and distinct credentials per registration.
+
+### Free Personal Team trial
+
+In Xcode > Settings > Accounts, sign in with your Apple Account to create a free Personal Team. Select that team under Signing & Capabilities and use its 10-character Team ID for both builds. [Apple permits personal device testing](https://developer.apple.com/help/account/basics/about-your-developer-account/) and lists [Keychain Sharing for free developers](https://developer.apple.com/help/account/reference/supported-capabilities-ios). Personal Team provisioning is temporary (normally seven days); CloudKit requires a paid membership. The trial configuration includes Keychain Sharing and leaves journal CloudKit disabled.
+
+```sh
+./Scripts/run-local.sh --build-only --team YOURTEAMID
+./Scripts/build-iphone-trial.sh --team YOURTEAMID
+```
+
+`YOURTEAMID` is a placeholder; replace it with the actual ID from Xcode. Install the iPhone result with Xcode's Devices and Simulators window. The Mac command preserves the HumanTrail Local bundle ID and login-Keychain service, so it can publish its already saved connections after you unlock and allow any macOS Keychain prompt. It never exports tokens to files. Without `--team`, the existing ad-hoc trial continues to work locally and clearly reports sharing unavailable. Signing in to Xcode and real two-device propagation cannot be validated by unsigned simulator builds.
+
+`Trial.xcconfig` can also be passed with `xcodebuild -xcconfig Trial.xcconfig DEVELOPMENT_TEAM=YOURTEAMID` for a signed trial. Do not use it for a production CloudKit release. `JournalConnectionSyncChecks` exercises synthetic two-device imports, key rotation, deletion, offline edits, failure recovery and OAuth/host isolation without reading real credentials.

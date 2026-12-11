@@ -48,7 +48,7 @@ struct AIProviderAccount: Codable, Identifiable, Equatable {
     var baseURL: String
 }
 
-struct AIProviderCredential: Codable {
+struct AIProviderCredential: Codable, Equatable {
     var account: AIProviderAccount
     var key: String
 
