@@ -118,11 +118,23 @@ import Security
             let font = TrailTypography.native(18, face: face)
             precondition(font.fontName == face.rawValue, "Every Helvetica Neue face must be available")
         }
+        for face in TrailJournalFontFace.allCases {
+            let font = TrailTypography.nativeJournal(18, face: face)
+            precondition(font.fontName == face.rawValue && font.familyName == TrailTypography.journalFontFamily,
+                         "Every bundled Courier Prime face must resolve without a fallback")
+            let narrow = ("iiii 1111" as NSString).size(withAttributes: [.font: font]).width
+            let wide = ("WWWW 0000" as NSString).size(withAttributes: [.font: font]).width
+            precondition(abs(narrow - wide) < 0.01, "The typewriter faces must preserve monospaced character widths")
+        }
+        let expectedFaces: [JournalParagraphRole: TrailJournalFontFace] = [
+            .title: .bold, .subtitle: .regular, .body: .regular, .quote: .italic
+        ]
         for role in JournalParagraphRole.allCases {
             let font = JournalTypography.attributes(for: role)[.font] as! NSFont
-            precondition(font.familyName == "Helvetica Neue" && font.pointSize == role.size,
-                         "Journal presets must use Helvetica Neue at their fixed sizes")
+            precondition(font.fontName == expectedFaces[role]!.rawValue && font.pointSize == role.size,
+                         "Journal presets must use the correct typewriter face at their fixed sizes")
         }
+        try writeTypewriterSamples(temporary: temporary)
         try checkImageTextFlow(imageData: imageData, temporary: temporary)
         let chosen = try ChatGPTConnection.parseSuggestion("{\"group_id\":\"\(group.id.uuidString)\",\"name\":\"ignored\",\"reason\":\"Related topic\"}", groups: [group])
         precondition(chosen.groupID == group.id && chosen.name == group.name)
@@ -144,6 +156,19 @@ import Security
         server.cancel()
         #endif
         print("Passed: image layout, styled strokes, stroke eraser PDF output, typed text, group storage, migrations, PDF content, AI group validation, signed identity checks and OAuth callback state.")
+    }
+
+    @MainActor static func writeTypewriterSamples(temporary: URL) throws {
+        var note = Entry()
+        note.title = "The typewriter journal"
+        note.question = "What is worth noticing today?"
+        note.bodyText = "Morning pages\nA slower kind of writing\nAt 07:30, the room was quiet. One thought became a sentence; the next found its own line.\nPaper, ink, and a little room to think."
+        note.bodyParagraphStyles = [.title, .subtitle, .body, .quote]
+        for theme in TrailTheme.allCases {
+            let data = try GoodnotesExport.pdf(entry: note, theme: theme)
+            let name = theme == .fieldJournal ? "typewriter-field-journal.pdf" : "typewriter-expedition-desk.pdf"
+            try data.write(to: temporary.appendingPathComponent(name))
+        }
     }
 
     @MainActor static func checkEraserExport(note: Entry, temporary: URL) throws {

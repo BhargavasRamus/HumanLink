@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>UIAppFonts</key><array>
+<string>Fonts/CourierPrime-Regular.ttf</string>
+<string>Fonts/CourierPrime-Bold.ttf</string>
+<string>Fonts/CourierPrime-Italic.ttf</string>
+<string>Fonts/CourierPrime-BoldItalic.ttf</string>
+</array>
 <key>UTExportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>private.humantrail.backup</string>
 <key>UTTypeDescription</key><string>HumanTrail Encrypted Recovery Backup</string>

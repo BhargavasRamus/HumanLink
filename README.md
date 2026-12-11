@@ -11,7 +11,7 @@ A private SwiftUI field journal with encrypted local storage, optional encrypted
 - Editing uses one compact icon toolbar. Open the note title/document icon for title, question and group. Pen settings open a small palette; typing shows the paragraph-style menu. Selecting a note hides the library to give the page more space. Use the sidebar icon in the window toolbar to return to notes and groups. Narrow screens use icons with accessible labels and 44-point touch targets.
 - Handwrite on a lined page with Apple Pencil or touch on iPad/iPhone; use the mouse or trackpad on Mac.
 - Choose Pen, Pencil or Highlighter, six ink colors, and stroke thickness. Choose Eraser in the same writing-tool popover and drag across handwriting to erase only the touched portion; adjust Size to change its reach. Undo restores the ink changed by one erasing gesture. Typed text, images and paper ruling stay intact. iPhone/iPad also offer Apple Tools with the native drawing palette and selection tools.
-- Switch to Type to enter journal text. Fixed paragraph presets are Title (26 pt), Subtitle (21 pt), Body (18 pt) and Quote (18 pt italic). Choose a preset for the current paragraph or selected paragraphs. Text wraps at the paper's right margin with every baseline on the 32-point ruling. Longer typed notes extend the page and can be scrolled in Type mode. The page zoom fits width, so changing input tools does not shrink the text.
+- Switch to Type to enter journal text in Courier Prime, a classic monospaced typewriter face. Fixed paragraph presets are Title (26 pt), Subtitle (21 pt), Body (18 pt) and Quote (18 pt italic). Choose a preset for the current paragraph or selected paragraphs. Text wraps at the paper's right margin with every baseline on the 32-point ruling. Longer typed notes extend the page and can be scrolled in Type mode. The page zoom fits width, so changing input tools does not shrink the text.
 - Continue the same note with **Add Page** below the paper or in the toolbar’s **Pages** menu. Each sheet keeps its own text, images and ink; the menu shows your page number and lets you move between sheets. PDF export includes all sheets in order, including blank ones. **+ New Note** creates a separate note. Existing notes stay intact as page one. A note supports up to 128 sheets. Create and rename your own groups in the library, filter the index by group, and assign notes from Note Details > Group.
 - Add or paste multiple images directly onto the lined journal page using the Image menu. Choose Move & Resize Images, drag an image to position it, and drag its corner to resize while keeping its proportions. Select an image to reveal its Delete Image button. Choose Done, then Type: text flows through available space beside images and continues below them. Moving, resizing or deleting an image reflows the text. Click or tap an unused ruled row in Type mode to start text there. Clear ink leaves images intact.
 - Delete a whole note from Note Details > Delete Note, More Page Actions, or its library context menu (swipe on iPhone/iPad). Confirming removes the note, text, images, ink and its connections. Clear Typed Text removes only the typed paragraphs; selected text can also be deleted normally in Type mode. Deletions save locally and sync as encrypted, content-free markers so an older offline copy cannot restore the note.
@@ -27,7 +27,7 @@ Local search covers titles, questions, typed text on every sheet and group names
 
 All windows share one journal and selected AI connection. Editor bindings follow note IDs across sync updates. Editing batches local saves after a short pause and flushes pending changes when leaving a note, deactivating the app or quitting on Mac. Save failures retain edits in memory and expose Retry Save; a locked journal offers Try Again after the device is unlocked.
 
-All app-owned text uses Helvetica Neue. `AppDesign.swift` defines the shared font roles, theme colors, spacing, toolbar dimensions and paper coordinates. `DESIGN.md` maps each setting to its font, color and placement rules. Journal paragraph sizes and the 32-point ruling remain fixed.
+The app interface uses Helvetica Neue; typed journal paragraphs use bundled Courier Prime, including bold titles and italic quotes. Reading and PDF export use the same typewriter faces. The font source and SIL Open Font License are included in `Fonts/`. `AppDesign.swift` defines the shared font roles, theme colors, spacing, toolbar dimensions and paper coordinates. `DESIGN.md` maps each setting to its font, color and placement rules. Journal paragraph sizes and the 32-point ruling remain fixed.
 
 ## Run
 
@@ -146,7 +146,7 @@ The PDF preserves the journal's layout, image positions and visible ink. Existin
 
 Existing prototype journals are migrated on load: photos from the old Photo tab and their annotations move onto the journal page, and the archive is saved in encrypted storage.
 
-To run the export/geometry/migration checks on a Mac with full Xcode:
+To run the bundled-font, ruled-baseline, export, geometry and migration checks on a Mac with full Xcode:
 
 ```sh
 env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -D EXPORT_CHECK -parse-as-library *.swift Tests/JournalExportChecks.swift -o /tmp/humantrail-export-checks

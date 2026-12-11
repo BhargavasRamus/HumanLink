@@ -23,6 +23,9 @@ enum JournalParagraphRole: String, Codable, CaseIterable {
     var size: CGFloat {
         switch self { case .title: TrailTypography.journalTitleSize; case .subtitle: TrailTypography.journalSubtitleSize; case .body, .quote: TrailTypography.journalBodySize }
     }
+    var fontFace: TrailJournalFontFace {
+        switch self { case .title: .bold; case .quote: .italic; case .subtitle, .body: .regular }
+    }
     var label: String { "\(rawValue.capitalized) · \(Int(size)) pt" }
 }
 
@@ -151,8 +154,7 @@ enum JournalTypography {
         paragraph.paragraphSpacingBefore = 0
         paragraph.lineBreakMode = .byWordWrapping
         if role == .quote { paragraph.firstLineHeadIndent = 16; paragraph.headIndent = 16 }
-        let face: TrailFontFace = role == .title ? .bold : role == .subtitle ? .medium : role == .quote ? .italic : .regular
-        let font = TrailTypography.native(role.size, face: face)
+        let font = TrailTypography.nativeJournal(role.size, face: role.fontFace)
         #if os(iOS)
         let color = UIColor(TrailPalette.primaryText)
         #else

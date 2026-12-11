@@ -1,11 +1,12 @@
 import SwiftUI
+import CoreText
 #if os(iOS)
 import UIKit
 #else
 import AppKit
 #endif
 
-// App-owned text uses these faces. SF Symbols remain the icon font.
+// Interface text uses Helvetica Neue; journal pages use the bundled typewriter faces.
 enum TrailFontFace: String, CaseIterable {
     case regular = "HelveticaNeue"
     case medium = "HelveticaNeue-Medium"
@@ -13,7 +14,24 @@ enum TrailFontFace: String, CaseIterable {
     case italic = "HelveticaNeue-Italic"
 }
 
+enum TrailJournalFontFace: String, CaseIterable {
+    case regular = "CourierPrime-Regular"
+    case bold = "CourierPrime-Bold"
+    case italic = "CourierPrime-Italic"
+    case boldItalic = "CourierPrime-BoldItalic"
+
+    var fallbackName: String {
+        switch self {
+        case .regular: "CourierNewPSMT"
+        case .bold: "CourierNewPS-BoldMT"
+        case .italic: "CourierNewPS-ItalicMT"
+        case .boldItalic: "CourierNewPS-BoldItalicMT"
+        }
+    }
+}
+
 enum TrailTypography {
+    static let journalFontFamily = "Courier Prime"
     static let journalTitleSize: CGFloat = 26
     static let journalSubtitleSize: CGFloat = 21
     static let journalBodySize: CGFloat = 18
@@ -48,13 +66,37 @@ enum TrailTypography {
     static let threadExplanation = fixed(12)
     static let boardAnnotation = fixed(16)
 
+    // Register only for this process. Command-line export checks use the source assets.
+    private static let registeredJournalFonts: Void = {
+        for face in TrailJournalFontFace.allCases {
+            var url = Bundle.main.url(forResource: face.rawValue, withExtension: "ttf", subdirectory: "Fonts")
+            #if EXPORT_CHECK
+            if url == nil {
+                url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                    .appendingPathComponent("Fonts/\(face.rawValue).ttf")
+            }
+            #endif
+            if let url { CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) }
+        }
+    }()
+
     #if os(iOS)
     static func native(_ size: CGFloat, face: TrailFontFace = .regular) -> UIFont {
         UIFont(name: face.rawValue, size: size) ?? UIFont(name: TrailFontFace.regular.rawValue, size: size) ?? .systemFont(ofSize: size)
     }
+    static func nativeJournal(_ size: CGFloat, face: TrailJournalFontFace = .regular) -> UIFont {
+        _ = registeredJournalFonts
+        return UIFont(name: face.rawValue, size: size) ?? UIFont(name: face.fallbackName, size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: face == .bold || face == .boldItalic ? .bold : .regular)
+    }
     #else
     static func native(_ size: CGFloat, face: TrailFontFace = .regular) -> NSFont {
         NSFont(name: face.rawValue, size: size) ?? NSFont(name: TrailFontFace.regular.rawValue, size: size) ?? .systemFont(ofSize: size)
+    }
+    static func nativeJournal(_ size: CGFloat, face: TrailJournalFontFace = .regular) -> NSFont {
+        _ = registeredJournalFonts
+        return NSFont(name: face.rawValue, size: size) ?? NSFont(name: face.fallbackName, size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: face == .bold || face == .boldItalic ? .bold : .regular)
     }
     #endif
 }

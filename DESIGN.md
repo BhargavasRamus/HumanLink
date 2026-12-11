@@ -4,14 +4,14 @@ The implementation source is `AppDesign.swift`. Use its typography, palette and 
 
 ## Typography
 
-All app-owned text uses **Helvetica Neue**. Use its Regular, Medium, Bold and Italic faces; SF Symbols remain icons. Imported photos and handwritten strokes retain their original appearance. Operating-system window chrome, menus and native Apple drawing controls follow the platform.
+App interface text uses **Helvetica Neue** in Regular, Medium, Bold and Italic. Typed journal paragraphs use the bundled **Courier Prime** typewriter family in Regular, Bold and Italic; the subtitle uses Regular at its larger preset size. SF Symbols remain icons. Imported photos and handwritten strokes retain their original appearance. Operating-system window chrome, menus and native Apple drawing controls follow the platform.
 
 | Setting / content | Default | Face | Rule |
 | --- | --- | --- | --- |
-| Journal title paragraph | 26 pt | Bold | Fixed size; shared ruled baseline |
-| Journal subtitle paragraph | 21 pt | Medium | Fixed size; shared ruled baseline |
-| Journal body paragraph | 18 pt | Regular | Fixed size; wraps at the paper margin |
-| Journal quote paragraph | 18 pt | Italic | Fixed size; 16 pt paragraph indent |
+| Journal title paragraph | 26 pt | Courier Prime Bold | Fixed size; shared ruled baseline |
+| Journal subtitle paragraph | 21 pt | Courier Prime Regular | Fixed size; shared ruled baseline |
+| Journal body paragraph | 18 pt | Courier Prime Regular | Fixed size; wraps at the paper margin |
+| Journal quote paragraph | 18 pt | Courier Prime Italic | Fixed size; 16 pt paragraph indent |
 | Editor toolbar | 13 pt | Medium | One row; use icons when labels cannot fit |
 | Home and library actions | 14 pt | Medium | Scales with body text style |
 | General UI / settings | 14 pt on Mac; 17 pt on iOS | Regular | Scales with the platform body text style |
@@ -30,7 +30,7 @@ All app-owned text uses **Helvetica Neue**. Use its Regular, Medium, Bold and It
 | Board note | 16 pt | Regular | Fixed board coordinates; full text in its editor |
 | Thread explanation strip | 12 pt | Regular | One line along its relationship; full text in the story panel and review dialog |
 
-UI accessibility scaling does not change a journal's paper coordinates or stored paragraph sizes. Text entered or pasted into a journal is normalized to the selected paragraph preset. Switching between Type and Write keeps the page zoom and paragraph sizes stable.
+UI accessibility scaling does not change a journal's paper coordinates or stored paragraph sizes. Text entered or pasted into a journal is normalized to the selected paragraph preset. Courier Prime is registered from the bundled Fonts folder for editing, static reading and PDF export; its SIL Open Font License is included there. Existing journal text adopts the typewriter face without changing its stored content or paragraph roles. Switching between Type and Write keeps the page zoom and paragraph sizes stable.
 
 ## Colors
 
