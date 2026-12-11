@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>HumanTrailICloudEnabled</key><string>$(INFOPLIST_KEY_HumanTrailICloudEnabled)</string>
+<key>HumanTrailAISharingEnabled</key><string>$(INFOPLIST_KEY_HumanTrailAISharingEnabled)</string>
+<key>HumanTrailAIKeychainGroup</key><string>$(INFOPLIST_KEY_HumanTrailAIKeychainGroup)</string>
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>UIAppFonts</key><array>
