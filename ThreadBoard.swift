@@ -120,38 +120,56 @@ struct ThreadBoard: View {
                 HStack(spacing: TrailLayout.boardHeaderSpacing) {
                     collectionMenu
                     Spacer(minLength: TrailLayout.boardHeaderSpacing)
-                    actions(compact: false)
+                    newThreadButton(compact: false)
+                    findConnectionsButton
+                    storyButton(compact: false)
+                    boardMoreMenu(includeAI: false)
                 }.fixedSize(horizontal: true, vertical: false)
                 HStack(spacing: TrailLayout.boardHeaderSpacing) {
-                    collectionMenu
-                    Spacer(minLength: TrailLayout.boardHeaderSpacing)
-                    actions(compact: true)
-                }.fixedSize(horizontal: true, vertical: false)
-                HStack(spacing: TrailLayout.boardHeaderSpacing) {
-                    collectionMenu
-                    Spacer(minLength: TrailLayout.boardHeaderSpacing)
-                    actions(compact: true, iconOnly: true)
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: TrailLayout.boardHeaderSpacing) {
-                    collectionMenu
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: TrailLayout.boardHeaderSpacing) { actions(compact: false) }
-                    }.frame(height: TrailLayout.touchTarget)
+                    collectionMenu.layoutPriority(1)
+                    Spacer(minLength: 0)
+                    newThreadButton(compact: true)
+                    storyButton(compact: true)
+                    boardMoreMenu(includeAI: true)
                 }
             }
-            HStack(spacing: TrailLayout.fieldSpacing) {
-                legend("Confirmed", color: TrailPalette.confirmedThread, suggested: false)
-                legend("Suggested", color: TrailPalette.suggestedThread, suggested: true)
-                Spacer(minLength: 0)
-                Text("\(entries.count) thoughts · \(threads.count) threads")
-                    .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: TrailLayout.fieldSpacing) {
+                    legends
+                    Spacer(minLength: 0)
+                    boardCount
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: TrailLayout.boardHeaderSpacing) {
+                    HStack(spacing: TrailLayout.fieldSpacing) { legends }
+                    boardCount
+                }
+            }
+            if findingConnections {
+                HStack(spacing: TrailLayout.controlGap) {
+                    ProgressView().controlSize(.small)
+                    Text("Finding connections…").font(TrailTypography.footnote)
+                    Spacer(minLength: 0)
+                    Button("Cancel") { requestID = nil }.frame(minHeight: TrailLayout.touchTarget)
+                }
+                .accessibilityElement(children: .contain)
             }
         }
         .padding(.horizontal, TrailLayout.popoverPadding)
         .padding(.vertical, TrailLayout.boardHeaderVerticalPadding)
         .background(.regularMaterial)
     }
+
+    @ViewBuilder private var legends: some View {
+        legend("Confirmed", color: TrailPalette.confirmedThread, suggested: false)
+        legend("Suggested", color: TrailPalette.suggestedThread, suggested: true)
+    }
+
+    private var boardCount: some View {
+        Text("\(entries.count) thoughts · \(threads.count) threads")
+            .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var collectionMenu: some View {
         Menu {
             Picker("Story", selection: $groupID) {
@@ -167,40 +185,71 @@ struct ThreadBoard: View {
         .accessibilityLabel("Choose a story collection")
         .accessibilityValue(groupID.flatMap { id in journal.groups.first { $0.id == id }?.name } ?? "All Thoughts")
     }
-    @ViewBuilder private func actions(compact: Bool, iconOnly: Bool = false) -> some View {
-        Button("New Thread", systemImage: "plus") { draft = ThreadDraft(source: focusedID, target: nil) }
-            .labelStyle(EditorNewNoteLabelStyle(compact: iconOnly))
-            .foregroundStyle(TrailPalette.onAccent)
-            .accessibilityLabel("New Thread")
-            .buttonStyle(.borderedProminent).disabled(journal.entries.count < 2)
+
+    private func newThreadButton(compact: Bool) -> some View {
+        Button { draft = ThreadDraft(source: focusedID, target: nil) } label: {
+            Label("New Thread", systemImage: "plus")
+                .labelStyle(EditorNewNoteLabelStyle(compact: compact))
+                .padding(.horizontal, compact ? 0 : TrailLayout.controlHorizontalPadding)
+                .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
+                .foregroundStyle(TrailPalette.onAccent)
+                .background(theme.accent, in: RoundedRectangle(cornerRadius: TrailLayout.controlRadius, style: .continuous))
+        }
+        .buttonStyle(.plain).disabled(journal.entries.count < 2)
+        .accessibilityLabel("New Thread").help("Connect two notes with your own explanation")
+    }
+
+    private var canFindConnections: Bool {
+        !chatGPT.busy && !findingConnections && focusedEntry != nil &&
+        focusedID.map(journal.isContentLoaded) == true && !candidates.isEmpty
+    }
+
+    private func requestConnections() {
+        if chatGPT.ready { requestID = UUID() } else { showingChatGPT = true }
+    }
+
+    private var findConnectionsButton: some View {
+        Button(findingConnections ? "Finding…" : "Find AI Connections", systemImage: "sparkles", action: requestConnections)
+            .buttonStyle(.bordered)
             .frame(minHeight: TrailLayout.touchTarget)
-        Button(findingConnections ? "Finding…" : "Find AI Connections", systemImage: "sparkles") {
-            if chatGPT.ready { requestID = UUID() } else { showingChatGPT = true }
-        }.labelStyle(EditorNewNoteLabelStyle(compact: iconOnly))
-            .buttonStyle(.bordered)
+            .disabled(!canFindConnections)
             .accessibilityLabel(findingConnections ? "Finding AI Connections" : "Find AI Connections")
-            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
-            .disabled(chatGPT.busy || findingConnections || focusedEntry == nil || focusedID.map(journal.isContentLoaded) == false || candidates.isEmpty)
             .help("Suggest connections from the selected thought. Review them in yellow before approving.")
-        if findingConnections { ProgressView().controlSize(.small); Button("Cancel") { requestID = nil } }
-        Button("AI Provider", systemImage: "person.crop.circle.badge.checkmark") { showingChatGPT = true }
-            .labelStyle(EditorNewNoteLabelStyle(compact: compact))
-            .buttonStyle(.bordered).disabled(chatGPT.busy)
-            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
-            .accessibilityLabel("AI Provider").help(chatGPT.connectionSummary)
-        Button("Follow the Story", systemImage: "text.alignleft") { showingStory.toggle() }
-            .labelStyle(EditorNewNoteLabelStyle(compact: compact))
-            .buttonStyle(.bordered)
-            .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
-            .accessibilityLabel("Follow the Story")
-            .accessibilityValue(showingStory ? "Open" : "Closed")
-        Menu {
-            ForEach(entries) { entry in Button(entry.threadTitle) { focus(entry.id, center: true) } }
-        } label: {
-            Label("Find Thought", systemImage: "magnifyingglass")
+    }
+
+    private func storyButton(compact: Bool) -> some View {
+        Button { showingStory.toggle() } label: {
+            Label("Follow the Story", systemImage: "text.alignleft")
                 .labelStyle(EditorNewNoteLabelStyle(compact: compact))
                 .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
-        }.disabled(entries.isEmpty).accessibilityLabel("Find Thought")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Follow the Story")
+        .accessibilityValue(showingStory ? "Open" : "Closed")
+        .help("Read the selected note and its connections")
+    }
+
+    private func boardMoreMenu(includeAI: Bool) -> some View {
+        Menu {
+            if includeAI {
+                Button(findingConnections ? "Finding AI Connections…" : "Find AI Connections", systemImage: "sparkles", action: requestConnections)
+                    .disabled(!canFindConnections)
+            }
+            Button("AI Provider", systemImage: "person.crop.circle.badge.checkmark") { showingChatGPT = true }
+                .disabled(chatGPT.busy)
+            Divider()
+            Menu {
+                ForEach(entries) { entry in Button(entry.threadTitle) { focus(entry.id, center: true) } }
+            } label: { Label("Find Thought", systemImage: "magnifyingglass") }
+                .disabled(entries.isEmpty)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel("More Board Actions")
+        .help("Find a thought, request AI connections or choose an AI provider")
     }
     private func legend(_ title: String, color: Color, suggested: Bool) -> some View {
         HStack(spacing: 5) {

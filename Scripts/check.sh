@@ -14,7 +14,7 @@ for platform in macOS 'iOS Simulator'; do
         exit 1
     fi
 done
-for check in JournalProductionChecks JournalArchiveChecks JournalReadingChecks JournalInteractionChecks JournalBoardChecks JournalThreadChecks JournalTrashChecks JournalStorageChecks JournalSecurityChecks JournalPageChecks JournalPaginationChecks JournalViewportChecks JournalSuggestionChecks JournalProviderChecks JournalConnectionSyncChecks JournalDevicePairingChecks JournalExportChecks; do
+for check in JournalLayoutChecks JournalProductionChecks JournalArchiveChecks JournalReadingChecks JournalInteractionChecks JournalBoardChecks JournalThreadChecks JournalTrashChecks JournalStorageChecks JournalSecurityChecks JournalPageChecks JournalPaginationChecks JournalViewportChecks JournalSuggestionChecks JournalProviderChecks JournalConnectionSyncChecks JournalDevicePairingChecks JournalExportChecks; do
     echo "Checking ${check}…"
     xcrun --sdk macosx swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -D EXPORT_CHECK -Onone -whole-module-optimization -parse-as-library -module-cache-path "$CHECK_ROOT/ModuleCache" \
         "${SOURCES[@]}" "$PROJECT_ROOT/Tests/$check.swift" \

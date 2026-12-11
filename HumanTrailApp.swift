@@ -217,6 +217,9 @@ struct FolioLabel: View {
 }
 
 struct JournalView: View {
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var journal: Journal
     @ObservedObject var chatGPT: ChatGPTConnection
@@ -227,6 +230,9 @@ struct JournalView: View {
     @State private var shelf: JournalShelf = .active
     @State private var search = ""
     @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var spaciousColumns: NavigationSplitViewVisibility = .all
+    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+    @State private var workspaceWidth: CGFloat = 0
     @AppStorage("humanTrail.theme") private var theme: TrailTheme = .fieldJournal
     @AppStorage("humanTrail.autoGrouping") private var autoGrouping = false
     @State private var exportDocument: GoodnotesDocument?
@@ -240,6 +246,16 @@ struct JournalView: View {
     @State private var groupingMessage: String?
     @State private var noteToDelete: Entry?
 
+    #if EXPORT_CHECK
+    // Synthetic previews can exercise a selected note without opening a real journal.
+    init(journal: Journal, chatGPT: ChatGPTConnection, previewSelection: UUID? = nil) {
+        self.journal = journal
+        self.chatGPT = chatGPT
+        _selected = State(initialValue: previewSelection)
+        _compactColumn = State(initialValue: previewSelection == nil ? .sidebar : .detail)
+    }
+    #endif
+
     private var selectedEntry: Entry? {
         journal.entries.first { $0.id == selected && journal.isContentLoaded($0.id) }
     }
@@ -248,17 +264,32 @@ struct JournalView: View {
         return "\(entry.id)|\(entry.title)|\(entry.question)|\(entry.allBodyText)"
     }
 
+    private var workspaceLayout: JournalWorkspaceLayout { JournalWorkspaceLayout(width: workspaceWidth) }
+    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { columns }, set: { value in
+            columns = value
+            if workspaceLayout.keepsSidebar { spaciousColumns = value }
+        })
+    }
+
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: columnVisibility, preferredCompactColumn: $compactColumn) {
             JournalLibrary(journal: journal, selected: $selected, scope: $scope, search: $search,
                            theme: theme, newNote: newNote, manageGroups: { sheet = .groups },
                            showThreads: { showThreads() }, showChatGPT: { sheet = .chatGPT },
                            showStorage: { sheet = .storage }, deleteNote: requestDeletion,
-                           showSuggestions: { sheet = .suggestions }, shelf: $shelf, showTrash: { sheet = .trash })
+                           showSuggestions: { sheet = .suggestions }, shelf: $shelf,
+                           showTrash: { sheet = .trash }, chooseTheme: { theme = $0 })
                 .navigationTitle("The Human Trail")
+                #if os(iOS)
+                .toolbar {
+                    if horizontalSizeClass == .compact {
+                        ToolbarItem(placement: .primaryAction) { journalActionsMenu }
+                    }
+                }
+                #endif
                 .navigationSplitViewColumnWidth(min: TrailLayout.sidebarMinWidth, ideal: TrailLayout.sidebarIdealWidth,
                                                 max: TrailLayout.sidebarMaxWidth)
-                .toolbar { themeMenu }
         } detail: {
             ZStack {
             if !journal.isReady {
@@ -289,17 +320,44 @@ struct JournalView: View {
             }
             }
             .animation(reduceMotion ? nil : TrailMotion.navigation, value: selected)
+            .navigationTitle(selectedEntry?.threadTitle ?? "Journal")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { journalActionsMenu }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { updateWorkspaceWidth(proxy.size.width) }
+                    .onChange(of: proxy.size.width) { _, width in updateWorkspaceWidth(width) }
+            }
         }
         .onChange(of: selected) { _, selection in
             if selection != editOnOpen { editOnOpen = nil }
             journal.flushPendingChanges()
-            if selection != nil { withAnimation(reduceMotion ? nil : TrailMotion.navigation) { columns = .detailOnly } }
+            if selection != nil {
+                compactColumn = .detail
+                if !workspaceLayout.keepsSidebar {
+                    withAnimation(reduceMotion ? nil : TrailMotion.navigation) { columns = .detailOnly }
+                }
+            } else {
+                compactColumn = .sidebar
+                if !workspaceLayout.keepsSidebar { columns = .all }
+            }
             if let selection, !journal.entries.contains(where: { $0.id == selection && $0.isBlank }) {
                 TrailFeedback.changedSelection()
             }
         }
         .onChange(of: journal.entries.map(\.id)) { _, ids in
-            if let selected, !ids.contains(selected) { self.selected = nil; columns = .all }
+            if let selected, !ids.contains(selected) {
+                self.selected = nil
+                compactColumn = .sidebar
+                if !workspaceLayout.keepsSidebar { columns = .all }
+            }
         }
         .alert("Move this note to Trash?", isPresented: Binding(
             get: { noteToDelete != nil }, set: { if !$0 { noteToDelete = nil } }
@@ -350,20 +408,6 @@ struct JournalView: View {
             }
         }
         #endif
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Red Threads", systemImage: "point.3.connected.trianglepath.dotted") { showThreads() }
-                    .labelStyle(.iconOnly).help("Link notes and review AI connections").disabled(!journal.isReady)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("Export this note as PDF") { if let selectedEntry { prepareExport(entry: selectedEntry) } }
-                        .disabled(selectedEntry == nil)
-                    Button("Export blank journal template") { prepareExport(entry: nil) }
-                } label: { Label("Export for Goodnotes", systemImage: "square.and.arrow.up") }
-                .help("Save a PDF to import into Goodnotes")
-            }
-        }
         .fileExporter(isPresented: $presentingExport, document: exportDocument,
                       contentType: .pdf, defaultFilename: exportFilename) { result in
             if case .failure(let error) = result { exportIssue = error.localizedDescription }
@@ -511,16 +555,52 @@ struct JournalView: View {
             presentingExport = true
         } catch { exportIssue = error.localizedDescription }
     }
-    private var themeMenu: some View {
+    private var journalActionsMenu: some View {
         Menu {
-            Picker("Appearance", selection: $theme) {
-                ForEach(TrailTheme.allCases, id: \.self) { theme in
-                    Label(theme.title, systemImage: theme.icon).tag(theme)
+            if selectedEntry != nil {
+                Button("Export Note as PDF", systemImage: "square.and.arrow.up") {
+                    if let selectedEntry { prepareExport(entry: selectedEntry) }
                 }
+                Divider()
             }
-        } label: { Label("Appearance", systemImage: "paintpalette") }
-        .help("Choose a journal appearance")
+            Button("Red Threads", systemImage: "point.3.connected.trianglepath.dotted") { showThreads() }
+                .disabled(!journal.isReady)
+            Button("Suggestions", systemImage: "sparkles") { sheet = .suggestions }
+                .disabled(!journal.isReady)
+            Divider()
+            Button("Export Blank Template", systemImage: "doc") { prepareExport(entry: nil) }
+            Menu("Settings", systemImage: "gearshape") {
+                Button("AI Connections", systemImage: "person.crop.circle.badge.checkmark") { sheet = .chatGPT }
+                Button("Storage & Privacy", systemImage: "lock.icloud") { sheet = .storage }
+                themePicker
+            }
+        } label: {
+            Label(selectedEntry == nil ? "Journal" : "Note", systemImage: "ellipsis.circle")
+        }
+        .help("Journal actions, PDF export and settings")
+        .accessibilityLabel(selectedEntry == nil ? "Journal Actions" : "Note Actions")
+        .accessibilityIdentifier("journal-actions")
     }
+
+    private var themePicker: some View {
+        Picker("Appearance", selection: $theme) {
+            ForEach(TrailTheme.allCases, id: \.self) { theme in
+                Label(theme.title, systemImage: theme.icon).tag(theme)
+            }
+        }
+    }
+
+    private func updateWorkspaceWidth(_ width: CGFloat) {
+        let previous = workspaceLayout
+        workspaceWidth = width
+        guard previous != workspaceLayout else { return }
+        if workspaceLayout.keepsSidebar {
+            columns = spaciousColumns
+        } else if selected != nil {
+            columns = .detailOnly
+        }
+    }
+
 }
 
 // Tool changes and completed ink strokes do not change typed page geometry.
@@ -601,6 +681,9 @@ struct EntryView: View {
     let organize: () -> Void
     let grouping: Bool
     let deleteNote: () -> Void
+    // Synthetic checks observe resolved SwiftUI geometry; the modifier is a no-op
+    // in app builds, and never inspects journal data.
+    var observeToolbarLayout: (([String: CGRect]) -> Void)?
     @State private var showingDetails = false
     @State private var showingInkSettings = false
     @State private var picker: PhotosPickerItem?
@@ -653,6 +736,15 @@ struct EntryView: View {
     }
 
     @Environment(\.displayScale) private var displayScale
+
+    #if EXPORT_CHECK
+    func previewingPanel(details: Bool) -> EntryView {
+        var preview = self
+        preview._showingDetails = State(initialValue: details)
+        preview._showingInkSettings = State(initialValue: !details)
+        return preview
+    }
+    #endif
 
     private var expandsPaperToFill: Bool {
         #if os(iOS)
@@ -1066,8 +1158,10 @@ struct EntryView: View {
             .buttonBorderShape(.capsule).trailEditorPrimaryAction().tint(theme.accent)
             .frame(minWidth: TrailLayout.touchTarget, minHeight: TrailLayout.touchTarget)
             .help("Create a new note").accessibilityLabel("New Note").accessibilityIdentifier("journal-new-note")
+            .trailControlBounds("journal-new-note")
         }
         .frame(height: TrailLayout.toolbarHeight)
+        .trailObserveControlBounds(observeToolbarLayout)
     }
 
     private func modePicker(labelled: Bool) -> some View {
@@ -1095,6 +1189,7 @@ struct EntryView: View {
                 .accessibilityIdentifier("journal-mode-\(mode.rawValue.lowercased())")
                 .accessibilityAddTraits(inputMode == mode ? .isSelected : [])
                 .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget)
+                .trailControlBounds("journal-mode-\(mode.rawValue.lowercased())")
             }
         }
         .padding(.horizontal, TrailLayout.modePickerInset)
@@ -1184,71 +1279,90 @@ struct EntryView: View {
     }
 
     private var noteDetails: some View {
-        VStack(alignment: .leading, spacing: TrailLayout.fieldSpacing) {
-            HStack {
-                Text("Note details").font(TrailTypography.headline)
-                Spacer()
-                Button { showingDetails = false } label: {
-                    Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("Close note details").accessibilityLabel("Close note details")
-            }
-            if inputMode.editsPage {
-                TextField("Title", text: $entry.title).textFieldStyle(.roundedBorder)
-                    .font(TrailTypography.fieldTitle)
-                    .accessibilityLabel("Note title")
-                TextField("What do you want to find out?", text: $entry.question, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(2...4)
-                    .accessibilityLabel("Research question")
+        TrailEditorPanel(theme: theme) {
+            VStack(alignment: .leading, spacing: TrailLayout.fieldSpacing) {
+                HStack {
+                    Text("Note details").font(TrailTypography.headline)
+                    Spacer()
+                    Button { showingDetails = false } label: {
+                        Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Close note details").accessibilityLabel("Close note details")
+                }
+                if inputMode.editsPage {
+                    TextField("Title", text: $entry.title).textFieldStyle(.roundedBorder)
+                        .font(TrailTypography.fieldTitle)
+                        .accessibilityLabel("Note title")
+                    TextField("What do you want to find out?", text: $entry.question, axis: .vertical)
+                        .font(TrailTypography.body)
+                        .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                        .accessibilityLabel("Research question")
+                    Divider()
+                    Menu {
+                        Picker("Group", selection: $entry.groupID) {
+                            Text("Ungrouped").tag(Optional<UUID>.none)
+                            ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: TrailLayout.libraryControlSpacing) {
+                            Text("Group").font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                            HStack(spacing: TrailLayout.controlGap) {
+                                Text(groups.first { $0.id == entry.groupID }?.name ?? "Ungrouped")
+                                    .font(TrailTypography.body)
+                                    .foregroundStyle(theme.accent)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.down").font(TrailTypography.caption)
+                            }
+                        }.frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Group")
+                    .accessibilityValue(groups.first { $0.id == entry.groupID }?.name ?? "Ungrouped")
+                    #if os(macOS)
+                    Button(grouping ? "Grouping…" : "Suggest a Group", systemImage: "sparkles") {
+                        showingDetails = false
+                        organize()
+                    }
+                    .disabled(grouping || (entry.title + entry.question + entry.allBodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    #endif
+                    Divider()
+                    Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
+                        showingDetails = false
+                        confirmErase = true
+                    }.disabled(arrangingImages)
+                    Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
+                        showingDetails = false
+                        confirmClearText = true
+                    }.disabled(activePage.bodyText.isEmpty)
+                    DeleteNoteButton {
+                        showingDetails = false
+                        deleteNote()
+                    }
+                } else {
+                    Text(entry.threadTitle).font(TrailTypography.fieldTitle).textSelection(.enabled)
+                    if !entry.question.isEmpty {
+                        Text(entry.question).font(TrailTypography.body).textSelection(.enabled)
+                    }
+                    Label(groups.first { $0.id == entry.groupID }?.name ?? "Ungrouped", systemImage: "folder")
+                        .font(TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
+                    Button("Edit Note", systemImage: "pencil") {
+                        inputMode = .type
+                        showingDetails = false
+                    }.buttonStyle(.bordered)
+                }
                 Divider()
-                Picker("Group", selection: $entry.groupID) {
-                    Text("Ungrouped").tag(Optional<UUID>.none)
-                    ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
-                }.pickerStyle(.menu)
-                #if os(macOS)
-                Button(grouping ? "Grouping…" : "Suggest a Group", systemImage: "sparkles") {
+                Label(entry.isArchived ? "Archived · available offline" : "Active note", systemImage: entry.isArchived ? "archivebox" : "tray")
+                    .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
+                ArchiveNoteButton(isArchived: entry.isArchived) {
+                    entry.setArchived(!entry.isArchived)
+                    save()
                     showingDetails = false
-                    organize()
+                    TrailFeedback.completedAction()
                 }
-                .disabled(grouping || (entry.title + entry.question + entry.allBodyText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                #endif
-                Divider()
-                Button("Clear Ink…", systemImage: "eraser", role: .destructive) {
-                    showingDetails = false
-                    confirmErase = true
-                }.disabled(arrangingImages)
-                Button("Clear Typed Text…", systemImage: "text.badge.minus", role: .destructive) {
-                    showingDetails = false
-                    confirmClearText = true
-                }.disabled(activePage.bodyText.isEmpty)
-                DeleteNoteButton {
-                    showingDetails = false
-                    deleteNote()
-                }
-            } else {
-                Text(entry.threadTitle).font(TrailTypography.fieldTitle).textSelection(.enabled)
-                if !entry.question.isEmpty {
-                    Text(entry.question).font(TrailTypography.body).textSelection(.enabled)
-                }
-                Label(groups.first { $0.id == entry.groupID }?.name ?? "Ungrouped", systemImage: "folder")
-                    .font(TrailTypography.subheadline).foregroundStyle(TrailTheme.mutedInk)
-                Button("Edit Note", systemImage: "pencil") {
-                    inputMode = .type
-                    showingDetails = false
-                }.buttonStyle(.bordered)
+                .frame(minHeight: TrailLayout.touchTarget)
             }
-            Divider()
-            Label(entry.isArchived ? "Archived · available offline" : "Active note", systemImage: entry.isArchived ? "archivebox" : "tray")
-                .font(TrailTypography.caption).foregroundStyle(TrailTheme.mutedInk)
-            ArchiveNoteButton(isArchived: entry.isArchived) {
-                entry.setArchived(!entry.isArchived)
-                save()
-                showingDetails = false
-                TrailFeedback.completedAction()
-            }
-            .frame(minHeight: TrailLayout.touchTarget)
         }
-        .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
-        .presentationCompactAdaptation(.popover)
         .trailPrivacyShield(theme: theme)
     }
 
@@ -1261,51 +1375,61 @@ struct EntryView: View {
     }
 
     private var inkSettings: some View {
-        VStack(alignment: .leading, spacing: TrailLayout.sectionSpacing) {
-            Text("Writing tools").font(TrailTypography.headline)
-            Picker("Tool", selection: $writing.style) {
-                ForEach(WritingStyle.allCases, id: \.self) { style in
-                    Label(style.title, systemImage: style.icon).tag(style).help(style.title)
+        TrailEditorPanel(theme: theme) {
+            VStack(alignment: .leading, spacing: TrailLayout.sectionSpacing) {
+                HStack {
+                    Text("Writing tools").font(TrailTypography.headline)
+                    Spacer(minLength: 0)
+                    Button { showingInkSettings = false } label: {
+                        Image(systemName: "checkmark").frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget)
+                    }.buttonStyle(.plain).accessibilityLabel("Close writing tools")
                 }
-            }.pickerStyle(.segmented).labelsHidden().labelStyle(.iconOnly)
-                .accessibilityLabel("Writing tool").accessibilityValue(writing.style.title)
-            if writing.style == .eraser {
-                Text("Drag over the part of the ink you want to erase. The rest of the stroke stays. Undo restores your last erasing gesture.")
-                    .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
-            } else {
-                HStack(spacing: 0) {
-                    ForEach(WritingColor.allCases, id: \.self) { color in
-                        Button { writing.color = color } label: {
-                            Circle().fill(color.color).frame(width: 25, height: 25)
-                                .padding(4)
-                                .overlay { Circle().strokeBorder(writing.color == color ? theme.accent : .clear, lineWidth: 2) }
-                                .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+                Picker("Tool", selection: $writing.style) {
+                    ForEach(WritingStyle.allCases, id: \.self) { style in
+                        Label(style.title, systemImage: style.icon).tag(style).help(style.title)
+                    }
+                }.pickerStyle(.segmented).labelsHidden().labelStyle(.iconOnly)
+                    .accessibilityLabel("Writing tool").accessibilityValue(writing.style.title)
+                if writing.style == .eraser {
+                    Text("Drag over the part of the ink you want to erase. The rest of the stroke stays. Undo restores your last erasing gesture.")
+                        .font(TrailTypography.footnote).foregroundStyle(TrailPalette.secondaryText)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: TrailLayout.touchTarget), spacing: 0)], spacing: 0) {
+                        ForEach(WritingColor.allCases, id: \.self) { color in
+                            Button { writing.color = color } label: {
+                                Circle().fill(color.color).frame(width: 25, height: 25)
+                                    .padding(4)
+                                    .overlay { Circle().strokeBorder(writing.color == color ? theme.accent : .clear, lineWidth: 2) }
+                                    .frame(width: TrailLayout.touchTarget, height: TrailLayout.touchTarget).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(color.title) ink")
+                            .accessibilityAddTraits(writing.color == color ? .isSelected : [])
+                            .help(color.title)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(color.title) ink")
-                        .accessibilityAddTraits(writing.color == color ? .isSelected : [])
-                        .help(color.title)
                     }
                 }
-            }
-            HStack {
-                Text(writing.style == .eraser ? "Size" : "Thickness").font(TrailTypography.subheadline)
-                Slider(value: $writing.width, in: writing.style.widthRange, step: 1) { editing in
-                    if !editing { TrailFeedback.changedSelection() }
+            VStack(alignment: .leading, spacing: TrailLayout.libraryControlSpacing) {
+                HStack {
+                    Text(writing.style == .eraser ? "Size" : "Thickness").font(TrailTypography.subheadline)
+                    Spacer(minLength: TrailLayout.controlGap)
+                    Text("\(Int(writing.width)) pt").font(TrailTypography.caption)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                    .accessibilityLabel(writing.style == .eraser ? "Eraser size" : "Stroke thickness")
-                Text("\(Int(writing.width)) pt").font(TrailTypography.caption).frame(width: 38)
+                    Slider(value: $writing.width, in: writing.style.widthRange, step: 1) { editing in
+                        if !editing { TrailFeedback.changedSelection() }
+                    }
+                        .accessibilityLabel(writing.style == .eraser ? "Eraser size" : "Stroke thickness")
+                }
+                #if os(iOS)
+                Divider()
+                Button("Apple Drawing Tools", systemImage: "pencil.tip.crop.circle") {
+                    showAppleTools.toggle()
+                    showingInkSettings = false
+                }
+                #endif
             }
-            #if os(iOS)
-            Divider()
-            Button("Apple Drawing Tools", systemImage: "pencil.tip.crop.circle") {
-                showAppleTools.toggle()
-                showingInkSettings = false
-            }
-            #endif
         }
-        .padding(TrailLayout.popoverPadding).frame(width: TrailLayout.popoverWidth)
-        .presentationCompactAdaptation(.popover)
         .trailPrivacyShield(theme: theme)
     }
 

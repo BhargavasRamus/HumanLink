@@ -191,6 +191,15 @@ enum TrailLayout {
     static let panelRadius: CGFloat = 12
     static let panelPadding: CGFloat = 16
     static let contentMaxWidth: CGFloat = 560
+    static let homeWorkspaceMaxWidth: CGFloat = 960
+    static let homeColumnsBreakpoint: CGFloat = 760
+    static let homeAsideWidth: CGFloat = 260
+    static let homeColumnSpacing: CGFloat = 24
+    static let compactContentPadding: CGFloat = 16
+    static let libraryControlSpacing: CGFloat = 8
+    static let workspaceSidebarBreakpoint: CGFloat = 1000
+    static let popoverMaximumHeight: CGFloat = 620
+    static let popoverMinimumHeight: CGFloat = 80
     static let homePadding: CGFloat = 28
     static let homeSectionSpacing: CGFloat = 30
     static let homeHeaderSpacing: CGFloat = 20
@@ -290,6 +299,23 @@ enum TrailLayout {
     static var textTop: CGFloat { firstRuleY - textBaseline }
 }
 
+// The native split view still owns sidebar/back affordances. This policy only
+// chooses when a newly opened note needs the available workspace to itself.
+enum JournalWorkspaceLayout: Equatable {
+    case focused, spacious
+
+    init(width: CGFloat) {
+        self = width > 0 && width < TrailLayout.workspaceSidebarBreakpoint ? .focused : .spacious
+    }
+    var keepsSidebar: Bool { self == .spacious }
+}
+
+enum JournalHomeLayout {
+    static func usesColumns(width: CGFloat, accessibilityText: Bool) -> Bool {
+        width >= TrailLayout.homeColumnsBreakpoint && !accessibilityText
+    }
+}
+
 // Choose from the viewport alone, so changing modes never changes toolbar density.
 enum EditorToolbarLayout {
     case wide, standard, compact, minimal
@@ -358,6 +384,70 @@ enum TrailMotion {
 }
 
 // A shared surface keeps library controls and home cards quiet and consistent.
+// Compact phones present a full-width scrolling sheet. Roomier windows retain
+// an anchored popover that fits its content and scrolls on a short screen.
+struct TrailEditorPanel<Content: View>: View {
+    let theme: TrailTheme
+    @ViewBuilder let content: () -> Content
+    @State private var contentHeight = TrailLayout.popoverMaximumHeight
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        if horizontalSizeClass == .compact || UIDevice.current.userInterfaceIdiom == .phone {
+            scrollingContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .background(theme.paper)
+        } else {
+            popoverContent
+        }
+        #else
+        popoverContent
+        #endif
+    }
+
+    private var scrollingContent: some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(TrailLayout.popoverPadding)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { contentHeight = proxy.size.height }
+                            .onChange(of: proxy.size.height) { _, height in contentHeight = height }
+                    }
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .font(TrailTypography.body)
+        .buttonStyle(TrailPanelActionStyle())
+    }
+
+    private var popoverContent: some View {
+        scrollingContent
+            .frame(width: TrailLayout.popoverWidth,
+                   height: min(max(contentHeight, TrailLayout.popoverMinimumHeight), TrailLayout.popoverMaximumHeight))
+            .background(theme.paper)
+    }
+}
+
+// Contextual actions keep a full touch target and inherit scalable panel text.
+struct TrailPanelActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity, minHeight: TrailLayout.touchTarget, alignment: .leading)
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 1 - TrailPalette.controlPressedOpacity : 1) : TrailPalette.disabledOpacity)
+    }
+}
+
 struct TrailPanel: View {
     let theme: TrailTheme
     var body: some View {
@@ -423,7 +513,39 @@ struct TrailButtonStyle: ButtonStyle {
     }
 }
 
+#if EXPORT_CHECK
+struct TrailControlBoundsKey: PreferenceKey {
+    static var defaultValue: [String: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+#endif
+
 extension View {
+    @ViewBuilder func trailControlBounds(_ id: String) -> some View {
+        #if EXPORT_CHECK
+        self.anchorPreference(key: TrailControlBoundsKey.self, value: .bounds) { [id: $0] }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func trailObserveControlBounds(_ observer: (([String: CGRect]) -> Void)?) -> some View {
+        #if EXPORT_CHECK
+        self.overlayPreferenceValue(TrailControlBoundsKey.self) { anchors in
+            GeometryReader { proxy in
+                let bounds = anchors.mapValues { proxy[$0] }.merging(["viewport": CGRect(origin: .zero, size: proxy.size)]) { first, _ in first }
+                Color.clear
+                    .onAppear { observer?(bounds) }
+                    .onChange(of: bounds) { _, value in observer?(value) }
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+        #else
+        self
+        #endif
+    }
+
     func trailGroupedForm(theme: TrailTheme = .fieldJournal) -> some View {
         self.formStyle(.grouped).scrollContentBackground(.hidden).background(theme.paper)
     }

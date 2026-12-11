@@ -74,7 +74,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Writing settings | Popover anchored to the pen button | Tool, color and thickness appear only when opened |
 | Popover content | 300 pt wide; 18 pt padding | 16 pt section gaps and 14 pt field gaps |
 | New note | Far right of the editor toolbar | Dedicated native prominent capsule; keeps the 44 pt hit target |
-| Library | Sidebar outside the writing canvas | Hides when a note opens; the native sidebar button restores it |
+| Library | Sidebar outside the writing canvas | Opening a note focuses detail below 1000 pt window width; roomier windows retain the user's sidebar preference. Native sidebar/back controls remain available |
 | Page viewport | 12 pt inset | Center the paper horizontally; scroll within a short viewport and navigate overflowing sheets |
 | Paper | Fixed 600 × 740 pt sheets | Fit the usable iPad width, including above 100% display scale; Mac stays at up to 100%. Preserve the same paper coordinates. Ivory grain, a soft binding shade and a 3 pt paper corner |
 | Journal cover | 7 pt overhang at the left and bottom; 8 pt corners | Deep brown or forest green; editor only, behind the paper |
@@ -96,7 +96,7 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Thread explanation strips | Up to 320 pt wide; one line | Rotate along the actual thread and open its review dialog on selection |
 | Story inspector | Ideal 310 pt width on Mac | Opens explicitly; shows the actual reading path and adjacent relationships; adapts to a sheet on iPhone/iPad |
 | Library sidebar | 240–360 pt, ideal 280 pt | Search, collections, note previews and save status remain outside the writing canvas |
-| Home content | Maximum 560 pt width | Actions stack when horizontal space is limited |
+| Home content | Maximum 960 pt workspace; 560 pt reading column | Latest pages precede Suggestions; two columns from 760 pt available content width, one column for accessibility text |
 | Panels | 12 pt continuous corner, 0.75 pt ink border at 10% opacity | Paper at 72% opacity; faint 10 pt shadow |
 | Home | 28 pt inset, 30 pt section gaps, 18 pt note-row padding | Latest pages share one panel; actions stack on narrow screens |
 | Buttons | 10 pt continuous corner, at least 44 pt high | Filled accent for primary actions; quiet border or hover tint for secondary actions |
@@ -104,6 +104,10 @@ All dimensions below are logical points, before fitting the paper to the viewpor
 | Standard dialogs | 500 pt width, minimum 520 pt height on Mac | Native grouped forms on opaque warm paper; mobile dialogs adapt to the available width |
 | Input areas | 10 pt continuous corner; 0.75 pt ink border, 1.5 pt burgundy focus border | Source and draft editors use the shared paper surface and retain their accessible labels |
 | Multiline action rows | 10 pt vertical inset | Connection summaries wrap; a chevron identifies navigation |
+
+The library uses one scrolling surface for shelf, search, a collection selector, labeled Explore/Settings menus, notes and save/recovery status. Collections stay in the selector regardless of their count. New Note remains in native library chrome. The Mac shelf filter and accessibility-sized mobile shelf filter use a menu; other mobile sizes use segments. Interface actions keep their accessible names and 44 pt touch targets.
+
+Note Details and Writing Tools scroll vertically with the scalable body font and full-width 44 pt action targets. Every iPhone and compact-width iPad uses an adaptive sheet with an explicit dismissal action; roomier iPad and Mac layouts use anchored popovers up to 620 pt tall. The native title identifies the selected note; occasional export, exploration and settings actions live in the Note/Journal menu. Red Threads keeps collection, New Thread, Story and More directly reachable on narrow screens; AI requests, provider selection and finding a thought move to More as needed. Essential board commands never require horizontal scrolling.
 
 ## Interaction rules
 
